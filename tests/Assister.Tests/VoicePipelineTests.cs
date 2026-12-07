@@ -96,6 +96,8 @@ public sealed class VoicePipelineTests
     [InlineData("What? Canceled.")]
     [InlineData("Actually, cancel please.")]
     [InlineData("Cancelled.")]
+    [InlineData("Jarvis, cancel.")]
+    [InlineData("Oh, cancel. Sorry, I got distracted.")]
     public async Task SpokenStopIsSilentAndNeverRoutes(string Transcript)
     {
         var Satellite = new FakeSatellite();
@@ -120,6 +122,22 @@ public sealed class VoicePipelineTests
     [InlineData("cancel the kitchen timer please")]
     [InlineData("Do not stop talking")]
     public void StopMatchingDoesNotConsumeOtherRequests(string Text) => Assert.False(StopCommands.IsStop(Text));
+
+    [Theory]
+    [InlineData("cancel my reminder")]
+    [InlineData("Jarvis, cancel my reminder")]
+    [InlineData("Oh, cancel my reminder. Sorry, I got distracted.")]
+    public async Task ReminderCancellationStillRoutes(string Transcript)
+    {
+        var Satellite = new FakeSatellite();
+        var Manager = new SatelliteManager();
+        Manager.Register(Satellite);
+        var Coordinator = new FakeCoordinator();
+        var Result = await new VoicePipeline(new FakeStt(Text: Transcript), new FakeTts(), Coordinator, Manager,
+            new ConfigurationBuilder().Build()).RunAsync(Satellite, null, CancellationToken.None);
+        Assert.Equal("succeeded", Result.Outcome);
+        Assert.Equal(Transcript, Coordinator.Request?.Message);
+    }
 
     [Fact]
     public async Task StopDuringAnnouncementSynthesisCancelsWorkAndReleasesSatellite()
