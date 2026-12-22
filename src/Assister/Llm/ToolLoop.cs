@@ -68,6 +68,12 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             : Request.Message));
         var Context = new ToolExecutionContext(Request, [], TraceId, DeviceContext) { ForecastAllowed = Weather == WeatherRequestKind.Forecast };
         if (DeviceContext is not null) { DeviceContext.Pending = null; }
+        if (!Control && SolarEnergyPolicy.ActualThisWeek(Text) && Selected.Contains("ha_search") && Selected.Contains("ha_get_history"))
+        {
+            var Answer = await SolarEnergyPolicy.WeekToDateAsync(Broker, Selected, Context, Now, Zone, CancellationToken);
+            if (OnText is not null) await OnText(Answer, CancellationToken);
+            return Answer;
+        }
         var Iterations = Math.Clamp(Configuration.GetValue("LanguageModel:MaxToolIterations", 8), 1, 8);
         using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
         Timeout.CancelAfter(TimeSpan.FromSeconds(90));

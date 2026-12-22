@@ -6,6 +6,34 @@ namespace Assister.Tools;
 
 public static class SolarEnergyPolicy
 {
+    public static bool ActualThisWeek(string Message) => Matches(Message.Trim(),
+        @"^how much (?:solar|pv|photovoltaic)(?: energy| power)? (?:have (?:i|we) (?:collected|generated|produced)|(?:did|do) (?:i|we) (?:collect|generate|produce)|has (?:my|our) system generated) (?:so far )?this week(?: so far)?[?.!]*$");
+
+    public static async Task<string> WeekToDateAsync(ToolBroker Broker, IReadOnlySet<string> Selected,
+        ToolExecutionContext Context, DateTimeOffset Now, string Zone, CancellationToken Token)
+    {
+        const string Missing = "I couldn't verify solar production since Monday from the inverter history.";
+        var TimeZone = TimeZoneInfo.FindSystemTimeZoneById(string.IsNullOrWhiteSpace(Zone) ? "America/New_York" : Zone);
+        var Today = TimeZoneInfo.ConvertTime(Now, TimeZone).Date;
+        var Monday = Today.AddDays(-(((int)Today.DayOfWeek + 6) % 7));
+        var Start = new DateTimeOffset(Monday, TimeZone.GetUtcOffset(Monday));
+        async Task<JsonElement> Call(string Name, object Arguments) =>
+            JsonSerializer.Deserialize<JsonElement>(await Broker.ExecuteAsync(
+                new(Guid.NewGuid().ToString("N"), new(Name, JsonSerializer.Serialize(Arguments))), Selected, Context, Token));
+
+        var Sensors = await Call("ha_search", new { query = "accumulated solar generation", domains = new[] { "sensor" } });
+        if (Sensors.ValueKind != JsonValueKind.Array || Sensors.GetArrayLength() != 1) return Missing;
+        var Sensor = Sensors[0];
+        var Id = Sensor.GetProperty("entity_id").GetString();
+        if (Sensor.GetProperty("unit").GetString() != "kWh" || Id is null ||
+            !Matches(Id.Replace('_', ' '), @"\baccumulated solar generation\b")) return Missing;
+        var History = await Call("ha_get_history", new { entity_ids = new[] { Id }, start = Start, end = Now });
+        if (History.ValueKind != JsonValueKind.Array || History.GetArrayLength() != 1 ||
+            !History[0].TryGetProperty("counter_increase", out var Increase) || Increase.ValueKind != JsonValueKind.Number)
+            return Missing;
+        return FormattableString.Invariant($"You've collected {Increase.GetDecimal():0.###} kilowatt-hours of solar energy so far this week.");
+    }
+
     private static bool Matches(string Text, string Pattern) => Regex.IsMatch(Text, Pattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 

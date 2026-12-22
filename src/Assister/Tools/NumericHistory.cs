@@ -85,6 +85,13 @@ internal static class NumericHistory
                 ["median"] = Sorted.Length > 0 ? Sorted[Sorted.Length / 2].Value / 2 + Sorted[(Sorted.Length - 1) / 2].Value / 2 : null,
                 ["note"] = "Statistics cover all numeric state-change samples, not time-weighted. Missing/unavailable values are excluded. Extrema ties use earliest timestamps. Carried-in states are timestamped at range start; absent timestamps remain null."
             };
+            // Only report a counter delta with a baseline and no reset in the interval.
+            if (Entity.State.GetProperty("attributes").TryGetProperty("state_class", out var StateClass) &&
+                StateClass.ValueKind == JsonValueKind.String && StateClass.GetString() == "total_increasing" &&
+                Values.Length > 1 && Values[0].Timestamp == Start && Values[0].Value >= 0 &&
+                Values.All(Point => Point.Timestamp.HasValue) &&
+                Values.Zip(Values.Skip(1)).All(Pair => Pair.Second.Value >= Pair.First.Value))
+                Result["counter_increase"] = Math.Round(Values[^1].Value - Values[0].Value, 6);
             if (Timestamps)
             {
                 Result["minimum_at"] = Sorted.FirstOrDefault()?.Timestamp;

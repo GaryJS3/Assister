@@ -21,7 +21,7 @@ public sealed class HomeAssistantToolTests
         }).Append(new
         {
             entity_id = "sensor.invertermonitor_accumulated_solar_generation", state = "3002",
-            attributes = new { friendly_name = "InverterMonitor Accumulated Solar Generation", unit_of_measurement = "kWh" }
+            attributes = new { friendly_name = "InverterMonitor Accumulated Solar Generation", unit_of_measurement = "kWh", state_class = "total_increasing" }
         }).Append(new
         {
             entity_id = "sensor.invertermonitor_pv_power", state = "0",
@@ -148,6 +148,29 @@ public sealed class HomeAssistantToolTests
         var Registry = new ToolRegistry([Tool]);
         return Json(await new ToolBroker(Registry).ExecuteAsync(new("history", new("ha_get_history", JsonSerializer.Serialize(Arguments))),
             Registry.All.Keys.ToHashSet(), new(new("office history"), ["sensor.temp"]), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("16985.2", "16988.6", "3.4 kilowatt-hours")]
+    [InlineData("16985.2", "0.1", "couldn't verify")]
+    [InlineData("unknown", "16988.6", "couldn't verify")]
+    public async Task WeeklySolarUsesMeasuredIncrease(string First, string Last, string Expected)
+    {
+        var Body = JsonSerializer.Serialize(new[] { new object[] {
+            new { entity_id = "sensor.invertermonitor_accumulated_solar_generation", state = First, last_changed = "2026-12-21T05:00:00Z" },
+            new { state = Last, last_changed = "2026-12-21T21:00:00Z" } } });
+        using var Http = new HttpClient(new HistoryHandler(Body));
+        var Config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["HomeAssistant:Url"] = "http://ha/" }).Build();
+        var Cache = SolarCache();
+        var Registry = new ToolRegistry(new[] { "ha_search", "ha_get_history" }
+            .Select(Name => new HomeAssistantTool(Name, Cache, new RecordingActions(), Http, Config)));
+        const string Question = " How much solar have I collected this week?";
+        Assert.True(SolarEnergyPolicy.ActualThisWeek(Question));
+        Assert.False(SolarEnergyPolicy.ActualThisWeek("How much solar will I collect this week?"));
+        var Answer = await SolarEnergyPolicy.WeekToDateAsync(new(Registry), Registry.All.Keys.ToHashSet(),
+            new(new(Question), []), DateTimeOffset.Parse("2026-12-22T00:00:00Z"), "America/New_York", default);
+        Assert.Contains(Expected, Answer);
     }
 
     private sealed class HistoryHandler(string Body) : HttpMessageHandler
