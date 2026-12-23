@@ -132,7 +132,8 @@ public sealed class HomeAssistantEntityIndex
         DeviceMap.TryGetValue(Text(Entity, "device_id") ?? "", out var Device);
         var AreaId = Text(Entity, "area_id") ?? Text(Device, "area_id");
         AreaMap.TryGetValue(AreaId ?? "", out var Area);
-        var Name = Text(Entity, "name") ?? Text(State.GetProperty("attributes"), "friendly_name") ?? Text(Entity, "original_name") ?? Id;
+        var Name = new[] { Text(Entity, "name"), Text(State.GetProperty("attributes"), "friendly_name"), Text(Entity, "original_name") }
+            .FirstOrDefault(Value => !string.IsNullOrWhiteSpace(Value)) ?? Id.Split('.').Last().Replace('_', ' ');
         var Aliases = Entity.ValueKind == JsonValueKind.Object && Entity.TryGetProperty("aliases", out var Values)
             && Values.ValueKind == JsonValueKind.Array ? Values.EnumerateArray().Where(Value => Value.ValueKind == JsonValueKind.String).Select(Value => Value.GetString()!).ToArray() : [];
         return new HomeAssistantEntity(Id, Name, AreaId, Text(Area, "name"), State)

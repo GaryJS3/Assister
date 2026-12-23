@@ -50,6 +50,18 @@ public sealed class IntentClassifier : IIntentEngine
     {
         var Text = Normalize(Message);
 
+        // Only collapse a power-on followed by a speed for that same fan.
+        var Compound = Pattern(Text, @"^(?:set (?<target>.+?) to on|(?:turn|switch) (?:on (?<target>.+?)|(?<target>.+?) on)),? (?:and (?:then )?|then )set (?:it|its speed) to (?<percent>[1-9]\d{0,8})\s*(?:percent|%)(?: speed)?$");
+        if (Compound.Success)
+        {
+            var Target = Compound.Groups["target"].Value;
+            if (!Pattern(Target, @"\bfan\b").Success || Pattern(Target, @"\b(?:and|or|then|not|never|if|unless|when|lights?|lamps?)\b|[,;]").Success)
+                return null;
+            return Slots(DirectIntentKind.SetFanSpeed, Target) with { SpeedPercent = int.Parse(Compound.Groups["percent"].Value) };
+        }
+        // Don't let the generic power rule consume a second command as part of a device name.
+        if (Pattern(Text, @"\bfan\b.*\b(?:and|then) set\b").Success) { return null; }
+
         var Tracker = Pattern(Text, @"^(?:where (?:is|are|was|were)|where's|find|locate) (?<target>.+?)(?: (?:right now|now|last seen))?$");
         if (Tracker.Success && Pattern(Tracker.Groups["target"].Value,
             @"\b(?:keys?|phones?|trackers?|wallets?|watches?|tags?|tablets?|bags?|backpacks?|remotes?)\b|['’]s\b|^sensor\.").Success)

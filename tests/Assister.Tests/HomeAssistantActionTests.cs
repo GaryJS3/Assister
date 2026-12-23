@@ -9,11 +9,14 @@ namespace Assister.Tests;
 public sealed class HomeAssistantActionTests
 {
     [Theory]
+    [InlineData(75, true)]
+    [InlineData(75, true, false)]
+    [InlineData(0, true)]
     [InlineData(0)]
     [InlineData(50)]
     [InlineData(35)]
     [InlineData(100)]
-    public async Task FanSpeedUsesPercentageServiceAndConfirmsSpeed(int Speed)
+    public async Task FanSpeedUsesPercentageServiceAndConfirmsSpeed(int Speed, bool InitiallyOff = false, bool PowerConfirmed = true)
     {
         var Cache = new HomeAssistantStateCache();
         var Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -26,12 +29,32 @@ public sealed class HomeAssistantActionTests
             while (Connection.Status != "Connected") { await Task.Delay(10, Deadline.Token); }
             Cache.ApplyEvent(JsonSerializer.Deserialize<JsonElement>("""{"entity_id":"fan.office","new_state":{"entity_id":"fan.office","state":"on","attributes":{"supported_features":1,"percentage":25,"percentage_step":25}}}"""));
             var Handler = new RecordingHandler();
+            if (InitiallyOff)
+            {
+                Cache.ApplyEvent(JsonSerializer.Deserialize<JsonElement>("""{"entity_id":"fan.office","new_state":{"entity_id":"fan.office","state":"off","attributes":{"friendly_name":" ","supported_features":1,"percentage":80,"percentage_step":10}}}"""));
+                Assert.Equal("office", Cache.Snapshot().Entities.Single(Item => Item.EntityId == "fan.office").Name);
+            }
             using var FanHttp = new HttpClient(Handler);
             var Client = new HomeAssistantActionClient(FanHttp, Configuration, Connection, Cache);
+            if (!PowerConfirmed)
+            {
+                Handler.ConfirmState = false;
+                Configuration["HomeAssistant:ConfirmationTimeoutSeconds"] = "0.1";
+                await Assert.ThrowsAsync<HomeAssistantConfirmationException>(() =>
+                    Client.ControlAsync(new(HomeAssistantAction.SetFanSpeed, ["fan.office"], SpeedPercent: Speed), Deadline.Token));
+                Assert.Equal(1, Handler.Calls);
+                Assert.Equal("/api/services/fan/turn_on", Handler.Url!.AbsolutePath);
+                return;
+            }
             await Client.ControlAsync(new(HomeAssistantAction.SetFanSpeed, ["fan.office"], SpeedPercent: Speed), Deadline.Token);
             Assert.Equal("/api/services/fan/set_percentage", Handler.Url!.AbsolutePath);
             Assert.Equal(Speed, Handler.Body.GetProperty("percentage").GetInt32());
             Assert.False(Handler.Body.TryGetProperty("brightness_pct", out _));
+            if (InitiallyOff && Speed > 0)
+            {
+                Assert.Equal(["/api/services/fan/turn_on", "/api/states/fan.office", "/api/services/fan/set_percentage", "/api/states/fan.office"], Handler.Paths);
+                return;
+            }
             Assert.Equal(1, Handler.Calls);
             if (Speed > 0)
             {
@@ -130,9 +153,11 @@ public sealed class HomeAssistantActionTests
         public bool ConfirmState { get; set; } = true;
         public int? PercentageOverride { get; set; }
         public int Reads { get; private set; }
+        public List<string> Paths { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage Request, CancellationToken CancellationToken)
         {
+            Paths.Add(Request.RequestUri!.AbsolutePath);
             if (Request.Method == HttpMethod.Get)
             {
                 Reads++;
@@ -142,7 +167,7 @@ public sealed class HomeAssistantActionTests
                 var State = ConfirmState ? Off ? "off" : "on" : "unknown";
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
                 {
-                    entity_id = Fan ? "fan.office" : "light.desk", state = State, attributes = new { brightness = (int)Math.Round(Percent * 255.0 / 100), percentage = PercentageOverride ?? (Fan ? (int)(Math.Ceiling(SpeedValue.GetInt32() / 25.0) * 25) : 0), supported_features = 1, percentage_step = 25 }
+                    entity_id = Body.GetProperty("entity_id")[0].GetString(), state = State, attributes = new { brightness = (int)Math.Round(Percent * 255.0 / 100), percentage = PercentageOverride ?? (Fan ? (int)(Math.Ceiling(SpeedValue.GetInt32() / 25.0) * 25) : 0), supported_features = 1, percentage_step = 25 }
                 })) };
             }
             Calls++;

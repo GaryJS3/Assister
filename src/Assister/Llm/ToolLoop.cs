@@ -228,8 +228,13 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                 if (Control && !ControlConfirmed)
                 {
                     if (ControlPrecondition && Context.CompletedControls.Count == 0 && DeviceContext is { References.Length: > 0 })
-                        Answer = "I found " + string.Join(" and ", DeviceContext.References.Select(Item => Item.Name))
-                            + ". Which device do you want me to " + CurrentControl!.Action.Replace('_', ' ') + "?";
+                    {
+                        var Names = string.Join(" and ", DeviceContext.References.Select(Item => Item.Name));
+                        Answer = $"I found {Names}. " + (DeviceContext.References.Length == 1
+                            ? "Is that the device you mean?"
+                            : CurrentControl!.Action == "set_fan_speed" ? "Which fan should I adjust?"
+                            : "Which device do you mean?");
+                    }
                     throw new DeviceClarificationRequiredException(Answer);
                 }
                 if (OnText is not null && !CanSpeak) { await OnText(Answer, Timeout.Token); }
@@ -314,6 +319,13 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                     {
                         ControlAttempted = true;
                         ControlConfirmed = Context.RequestedControls.Count == 0 || Context.RequestedControls.IsSubsetOf(Context.CompletedControls);
+                    }
+                    else if (Context.Control is not null && AcceptedCode.ValueKind == JsonValueKind.String && AcceptedCode.GetString() == "control_not_authorized")
+                    {
+                        if (DeviceContext is not null) { DeviceContext.Pending = null; }
+                        throw new ControlNotConfirmedException(Context.CompletedControls.Count == 0
+                            ? "The proposed action didn't match your request, so I didn't change anything."
+                            : "I completed part of your request, but the next action didn't match it.");
                     }
                     else if (ControlResult.RootElement.TryGetProperty("code", out var Code)
                         && Code.GetString() is "search_required" or "ambiguous_targets" or "control_not_authorized" or "invalid_targets")

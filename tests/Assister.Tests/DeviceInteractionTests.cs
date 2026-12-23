@@ -176,6 +176,7 @@ public sealed class DeviceInteractionTests
         var Result = await Coordinator.ProcessWithHistoryAsync(new("switch the thing off"), [], default, DeviceContext: Context);
         Assert.Equal("ambiguous", Result.Outcome);
         Assert.Contains("I found Kitchen Main Lights", Result.Response);
+        Assert.Contains("Is that the device you mean?", Result.Response);
         Assert.DoesNotContain("could not find", Result.Response);
         Assert.Empty(App.Actions.Calls);
     }
@@ -197,6 +198,26 @@ public sealed class DeviceInteractionTests
         Assert.Equal(30, Search.GetProperty("speed_pct").GetDouble());
         Assert.True(Search.GetProperty("supports_fan_speed").GetBoolean());
         Assert.Equal(10, Search.GetProperty("percentage_step").GetDouble());
+    }
+
+    [Fact]
+    public void CompoundFanRequestAuthorizesOnlyTheRequestedFanSpeed()
+    {
+        var Request = ControlRequest.Parse("Can you set the office fan to on and then set it to 75% speed?");
+        Assert.Equal(new ControlRequest("set_fan_speed", "office fan", SpeedPercent: 75), Request);
+        Assert.Null(new IntentClassifier().Classify("Turn on the office fan and then set the bedroom fan to 75% speed"));
+    }
+
+    [Fact]
+    public async Task UnauthorizedActionDoesNotAskForDeviceSelection()
+    {
+        await using var App = await Fixture.Create();
+        App.Model.Responses.Enqueue(new(null, [Call("search", "ha_search", """{"query":"office fan"}""")], "tool_calls"));
+        App.Model.Responses.Enqueue(new(null, [Call("control", "ha_control", """{"entity_id":"fan.office_fan","action":"turn_on"}""")], "tool_calls"));
+        var Error = await Assert.ThrowsAsync<ControlNotConfirmedException>(() =>
+            App.Loop.RespondAsync(new("Set the office fan to 75%"), [], CancellationToken.None));
+        Assert.Contains("didn't match", Error.Response);
+        Assert.Empty(App.Actions.Calls);
     }
 
     [Theory]

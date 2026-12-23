@@ -90,6 +90,19 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
         }
         foreach (var Target in Targets) { IncludeMembers(Target); }
 
+        // Some integrations store a percentage while powered off. Confirm power
+        // first, without cycling running fans or powering up a zero-speed target.
+        if (Control.Action == HomeAssistantAction.SetFanSpeed && Control.SpeedPercent > 0)
+        {
+            var Off = Targets.Where(Entity => Entity.State.GetProperty("state").GetString() == "off")
+                .Select(Entity => Entity.EntityId).ToArray();
+            if (Off.Length > 0)
+            {
+                await ControlAsync(new(HomeAssistantAction.TurnOn, Off), CancellationToken);
+                Trace.Detail("poweredOn", Off);
+            }
+        }
+
         using var Request = new HttpRequestMessage(HttpMethod.Post,
             new Uri(new Uri(Configuration["HomeAssistant:Url"]!), $"api/services/{Domain}/{Service}"));
         Request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Configuration["HomeAssistant:Token"]);

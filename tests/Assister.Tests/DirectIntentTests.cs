@@ -269,6 +269,8 @@ public sealed class DirectIntentTests
     [InlineData("Adjust the fan in the office to 50")]
     [InlineData("Turn the office fan on to 50 percent")]
     [InlineData("Switch on the office fan 50%")]
+    [InlineData("Can you set the office fan to on and then set it to 50% speed?")]
+    [InlineData("Turn on the office fan, then set its speed to 50 percent")]
     public async Task FanSpeedCommandsResolveFanInsteadOfItsLights(string Message)
     {
         var (Coordinator, Fake, Cache) = Create();
