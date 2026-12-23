@@ -11,15 +11,17 @@ The Office host sends 12 RGB pixels per frame over the authenticated control con
 | Ring | Meaning |
 | --- | --- |
 | Full blue | The Echo accepted the wake and is listening for a request. |
-| Alternating blue and red | Assister is preparing a reply. Adjacent colors crossfade and swap every 320 ms. |
-| Full green | Reply audio is streaming or playing. |
+| Alternating blue and green | Assister is preparing a reply. Adjacent colors crossfade and swap every 320 ms. |
+| Pulsing green | Reply audio is streaming or playing. The whole ring pulses every 900 ms. |
 | Six green and six blue dots | The host detected speech during playback and lowered the reply volume. |
 | Shrinking blue arc | The follow-up window is open. Each LED represents one twelfth of the remaining window at its start. |
 | Pulsing red | The controller reported a failed, unavailable, denied, rejected or error result. The pulse lasts through the error reply. |
 
 Each new state cancels the previous animation. Closing the session clears the ring. Follow-up timing uses the active window for that reply, including device-specific settings.
 
-The dedicated assistant reuses the TurnBased tone catalog. The `awake` cue starts after the first microphone frame proves activation. The `confirmed` or `error` cue precedes approved speech in the same playback stream. Both use the Office volume divisor and playback echo reference. Set `Voice__Tones__Enabled=false` on the host to silence the cues. Stop and idle expiry remain silent.
+The dedicated assistant reuses the TurnBased tone catalog. The `awake` cue plays after the first microphone frame proves activation and again when a finished reply opens a follow-up window with more than half a second left. The countdown starts at reply completion, so the cue does not extend listening. The `confirmed` or `error` cue precedes approved speech in the same playback stream.
+
+Office plays the existing descending `goodbye` cue at 80% speed with a fade to silence. The device requires playback to start while the grant remains open, so the cue starts about 250 ms before a quiet timeout. Active speech or transcription suppresses the timeout cue. Ending a conversation while listening also plays the fade when time permits. Interrupting playback with “stop” stays silent. All cues use the Office volume divisor and playback echo reference. Set `Voice__Tones__Enabled=false` on the host to silence them.
 
 Each of the 12 positions accepts independent RGB channels from 0 to 255. For example, `{"type":"leds","listening":false,"leds":[{"id":0,"r":0,"g":125,"b":115}]}` updates only pixel 0. The other pixels keep their previous values. Set all 12 explicitly for a complete scene. The listening flag allows the firmware to overlay microphone direction when available.
 

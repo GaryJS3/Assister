@@ -120,6 +120,8 @@ public sealed class LiveVoiceSession
         using var Life = CancellationTokenSource.CreateLinkedTokenSource(Token);
         var Running = Life.Token;
         var FirstFrame = true;
+        TimeSpan? AnnouncedEnd = null;
+        var FadeLead = TimeSpan.FromMilliseconds(250);
         try
         {
             while (Rules.Phase != ListeningPhase.Closed)
@@ -145,6 +147,20 @@ public sealed class LiveVoiceSession
                     using var Timer = CancellationTokenSource.CreateLinkedTokenSource(Running);
                     var Left = Rules.Until - Clock.Elapsed;
                     if (Listening && Left <= TimeSpan.Zero) continue;
+                    // The device only accepts a new playback while the grant is
+                    // open. Start the fade once, just before a quiet timeout.
+                    if (!FirstFrame && AssistantArea != null && Phase == ListeningPhase.Ordinary &&
+                        Speaking == null && AnnouncedEnd != Rules.Until && Output is ILiveFeedback Closing)
+                    {
+                        if (Left > FadeLead) Left -= FadeLead;
+                        else
+                        {
+                            AnnouncedEnd = Rules.Until;
+                            if (!Detector.Active && !Detector.LikelySpeech && !Transcribing)
+                                await Closing.GoodbyeAsync(Rules.Session, NextId, Left, Running);
+                            continue;
+                        }
+                    }
                     Timer.CancelAfter(Listening ? Left : TimeSpan.FromSeconds(45));
                     try { await Inbox.Reader.WaitToReadAsync(Timer.Token); }
                     catch (OperationCanceledException) when (!Running.IsCancellationRequested && Listening) { }
@@ -411,6 +427,12 @@ public sealed class LiveVoiceSession
             RecordListening(Decision);
         if (Intent == LiveIntent.Stop || AssistantArea != null && Intent == LiveIntent.Cancel)
         {
+            if (AssistantArea != null && Speaking == null && Output is ILiveFeedback Closing &&
+                Rules.Until - Clock.Elapsed > TimeSpan.FromMilliseconds(250))
+            {
+                lock (GrantLock) Cutoff = TimeSpan.Zero;
+                await Closing.GoodbyeAsync(Rules.Session, NextId, TimeSpan.Zero, Token);
+            }
             Rules.Close();
             return;
         }
@@ -580,12 +602,12 @@ public sealed class LiveVoiceSession
                 await ChangeAsync(Previous, true);
                 break;
             case ListeningPhase.Ordinary:
-                await FollowUpAsync();
+                await FollowUpAsync(Token);
                 break;
         }
     }
 
-    private Task FollowUpAsync()
+    private Task FollowUpAsync(CancellationToken? AfterPlayback = null)
     {
         lock (GrantLock) Cutoff = Rules.Until;
         var Duration = Rules.Until - Clock.Elapsed;
@@ -593,7 +615,9 @@ public sealed class LiveVoiceSession
         if (LastReply != null) RecordListening(LastReply.Kind.ToString());
         Log.LogInformation("Live session={Session} followUp={Kind} remainingMs={Milliseconds}",
             Rules.Session, AwaitingRequest ? "initial" : LastReply?.Kind.ToString() ?? "pilot", (int)Duration.TotalMilliseconds);
-        return Output.FollowUpAsync(Rules.Session, Duration);
+        return AfterPlayback is { } Token && AssistantArea != null && Output is ILiveFeedback Feedback
+            ? Feedback.ListeningAsync(Rules.Session, NextId, Duration, true, Token, FollowUp: true)
+            : Output.FollowUpAsync(Rules.Session, Duration);
     }
 
     private void RecordListening(string Reason)

@@ -9,7 +9,8 @@ public readonly record struct LiveFrame(uint Session, ushort Sequence, AudioChun
 
 internal interface ILiveFeedback
 {
-    Task ListeningAsync(uint Session, Func<uint> NextId, TimeSpan Window, bool PlayCue, CancellationToken Token);
+    Task ListeningAsync(uint Session, Func<uint> NextId, TimeSpan Window, bool PlayCue, CancellationToken Token, bool FollowUp = false);
+    Task GoodbyeAsync(uint Session, Func<uint> NextId, TimeSpan Remaining, CancellationToken Token);
     AudioChunk? ResponseCue(LiveReply Reply, RequestResult Result);
 }
 

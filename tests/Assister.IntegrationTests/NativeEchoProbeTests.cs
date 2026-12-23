@@ -277,22 +277,38 @@ public sealed class NativeEchoProbeTests
                     var Failed = Scenario == "office-error";
                     await Drain(18, Failed ? "error" : "confirmed");
                     var Reds = new HashSet<int>();
-                    var Green = false;
+                    var Greens = new HashSet<int>();
                     while (true)
                     {
                         var Event = await Read();
-                        if (Event.GetProperty("type").GetString() == "listen_idle") break;
+                        if (Event.GetProperty("type").GetString() == "reply_start")
+                        {
+                            Assert.Equal(19, Event.GetProperty("reply").GetInt32());
+                            break;
+                        }
                         var Pixels = Event.GetProperty("leds");
-                        Green |= Pixels.EnumerateArray().All(P => P.GetProperty("g").GetInt32() == 160);
-                        if (Pixels.EnumerateArray().All(P => P.GetProperty("b").GetInt32() == 0))
+                        if (Pixels.EnumerateArray().All(P => P.GetProperty("g").GetInt32() > 0 && P.GetProperty("b").GetInt32() == 0))
+                            Greens.Add(Pixels[0].GetProperty("g").GetInt32());
+                        if (Pixels.EnumerateArray().All(P => P.GetProperty("r").GetInt32() > 0))
                             Reds.Add(Pixels[0].GetProperty("r").GetInt32());
                     }
-                    Assert.Equal(!Failed, Green);
-                    if (Failed) Assert.True(Reds.Count >= 2);
-                    for (var Count = 12; Count >= 10; Count--)
+                    Assert.True((Failed ? Reds : Greens).Count >= 2);
+                    Assert.Empty(Failed ? Greens : Reds);
+                    await Drain(19, "awake");
+                    Assert.InRange((await Read()).GetProperty("limit_ms").GetInt32(), 1, 5000);
+                    for (var Count = 11; Count >= (Failed ? 10 : 1); Count--)
                         Assert.Equal(Count, (await Read()).GetProperty("leds").EnumerateArray()
                             .Count(P => P.GetProperty("b").GetInt32() == 160));
-                    await Send(Control, new { type = "mute_state", muted = true });
+                    if (Failed) await Send(Control, new { type = "mute_state", muted = true });
+                    else
+                    {
+                        Assert.Equal(20, (await Read()).GetProperty("reply").GetInt32());
+                        await Drain(20, "goodbye");
+                        Assert.InRange((await Read()).GetProperty("limit_ms").GetInt32(), 1, 250);
+                        JsonElement Last;
+                        do { Last = await Read(); } while (Last.GetProperty("type").GetString() == "leds");
+                        Assert.Equal("listen_close", Last.GetProperty("type").GetString());
+                    }
                     File.Delete(History);
                     return;
                 }
@@ -317,7 +333,8 @@ public sealed class NativeEchoProbeTests
                     {
                         Assert.Equal(Index, Pixels[Index].GetProperty("id").GetInt32());
                         Assert.Equal(Index % 2 == 0 ? 160 : 0, Pixels[Index].GetProperty("b").GetInt32());
-                        Assert.Equal(Index % 2 == 0 ? 0 : 160, Pixels[Index].GetProperty("r").GetInt32());
+                        Assert.Equal(Index % 2 == 0 ? 0 : 160, Pixels[Index].GetProperty("g").GetInt32());
+                        Assert.Equal(0, Pixels[Index].GetProperty("r").GetInt32());
                     }
                 }
                 await Synthesize();
@@ -325,7 +342,7 @@ public sealed class NativeEchoProbeTests
                 {
                     JsonElement Pixels;
                     do { Pixels = (await Read()).GetProperty("leds"); }
-                    while (Pixels[0].GetProperty("g").GetInt32() == 0);
+                    while (Pixels.EnumerateArray().Any(P => P.GetProperty("b").GetInt32() != 0));
                     Assert.All(Pixels.EnumerateArray(), Pixel => Assert.Equal(160, Pixel.GetProperty("g").GetInt32()));
                 }
                 var Packet = new byte[4115];
@@ -361,7 +378,9 @@ public sealed class NativeEchoProbeTests
                     Frame.AsSpan(7).Fill(I < 35 ? (byte)8 : (byte)0);
                     await Mic(I);
                 }
-                Assert.True((await Read()).GetProperty("duck").GetBoolean());
+                JsonElement Volume;
+                do { Volume = await Read(); } while (Volume.GetProperty("type").GetString() == "leds");
+                Assert.True(Volume.GetProperty("duck").GetBoolean());
                 if (Scenario == "pilot-window")
                 {
                     var Mixed = (await Read()).GetProperty("leds").EnumerateArray().ToArray();
@@ -508,7 +527,9 @@ public sealed class NativeEchoProbeTests
 
         async Task Drain(int Id, string Name)
         {
-            var Cue = ToneCatalog.Render(Host.Services.GetRequiredService<ToneCatalog>().Read(Name));
+            var Catalog = Host.Services.GetRequiredService<ToneCatalog>();
+            var Cue = Name == "goodbye" ? Catalog.RenderFor(Name, new(ReadOnlyMemory<byte>.Empty, 60000, 2, 1))
+                : ToneCatalog.Render(Catalog.Read(Name));
             var Buffer = new byte[4115];
             var Taken = 0;
             var Samples = 0;
@@ -523,8 +544,12 @@ public sealed class NativeEchoProbeTests
                 Assert.Equal(8, Buffer[0]);
                 var Count = (Part.Count - 19) / 2;
                 for (int I = 0; I < Count && Samples + I < Cue.Pcm.Length / 2; I++)
-                    Assert.Equal(BinaryPrimitives.ReadInt16LittleEndian(Cue.Pcm.Span[((Samples + I) * 2)..]) / 10,
-                        BinaryPrimitives.ReadInt16LittleEndian(Buffer.AsSpan(19 + 2 * I)));
+                {
+                    var Offset = (Samples + I) * 2;
+                    var Expected = BinaryPrimitives.ReadInt16LittleEndian(Cue.Pcm.Span[Offset..]);
+                    if (Name == "goodbye") Expected = (short)(Expected * (0.8 * (1 - (double)Offset / Cue.Pcm.Length)));
+                    Assert.Equal(Expected / 10, BinaryPrimitives.ReadInt16LittleEndian(Buffer.AsSpan(19 + 2 * I)));
+                }
                 Samples += Count;
                 Taken++;
                 await Report("playing");

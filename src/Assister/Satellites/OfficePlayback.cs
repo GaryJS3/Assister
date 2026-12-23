@@ -110,10 +110,14 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
 
     public void StopRing() => Ring?.Close();
 
-    private AudioChunk? Cue(string Name)
+    private AudioChunk? Cue(string Name, int RenderRate = 48000)
     {
         if (Tones is not { Enabled: true }) return null;
-        try { return ToneCatalog.Render(Tones.Read(Name)); }
+        try
+        {
+            return RenderRate == OutputRate ? ToneCatalog.Render(Tones.Read(Name))
+                : Tones.RenderFor(Name, new(ReadOnlyMemory<byte>.Empty, RenderRate, 2, 1)) with { SampleRate = OutputRate };
+        }
         catch (Exception Error) when (Error is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
         {
             Log?.LogWarning("Office cue {Name} unavailable ({Kind})", Name, Error.GetType().Name);
@@ -121,16 +125,17 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         }
     }
 
-    private LiveReply? WakeReply;
+    private LiveReply? CueReply;
 
-    public async Task ListeningAsync(uint Session, Func<uint> NextId, TimeSpan Window, bool PlayCue, CancellationToken Token)
+    public async Task ListeningAsync(uint Session, Func<uint> NextId, TimeSpan Window, bool PlayCue, CancellationToken Token,
+        bool FollowUp = false)
     {
         var Clock = System.Diagnostics.Stopwatch.StartNew();
-        Ring?.Show(OfficeLight.Listening);
-        if (PlayCue && Cue("awake") is { } Audio)
+        Ring?.Show(FollowUp ? OfficeLight.FollowUp : OfficeLight.Listening, Window);
+        if (PlayCue && Window > TimeSpan.FromMilliseconds(500) && Cue("awake") is { } Audio)
         {
             var Key = new LiveReply(Session, NextId());
-            WakeReply = Key;
+            CueReply = Key;
             await StartAsync(Key, false, Token, Wake: true);
             await WriteAsync(Key, Audio, Token);
             await FinishAsync(Key, Token);
@@ -138,6 +143,31 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         // reply_start removes the device idle deadline. Restore the time
         // remaining on the original window, without extending the grant.
         await Send(new { type = "listen_idle", session = Session, limit_ms = Math.Max(1, (int)(Window - Clock.Elapsed).TotalMilliseconds) });
+    }
+
+    public async Task GoodbyeAsync(uint Session, Func<uint> NextId, TimeSpan Remaining, CancellationToken Token)
+    {
+        if (Tones is not { Enabled: true }) return;
+        var Clock = System.Diagnostics.Stopwatch.StartNew();
+        // Play the existing descending cue at 80% speed with a declining gain.
+        if (Cue("goodbye", 60000) is not { } Audio) return;
+        var Bytes = Audio.Pcm.ToArray();
+        for (int I = 0; I < Bytes.Length; I += 2)
+        {
+            var Sample = BinaryPrimitives.ReadInt16LittleEndian(Bytes.AsSpan(I));
+            var Gain = 0.8 * (1 - (double)I / Bytes.Length);
+            BinaryPrimitives.WriteInt16LittleEndian(Bytes.AsSpan(I), (short)(Sample * Gain));
+        }
+        if (Remaining != TimeSpan.Zero && Remaining - Clock.Elapsed < TimeSpan.FromMilliseconds(80)) return;
+        var Key = new LiveReply(Session, NextId());
+        CueReply = Key;
+        await StartAsync(Key, false, Token, Wake: true);
+        // Start resets the device idle timer. Restore it before queueing audio
+        // so the fade can finish after capture closes.
+        if (Remaining == TimeSpan.Zero) await CloseCaptureAsync(Session);
+        else await Send(new { type = "listen_idle", session = Session, limit_ms = Math.Max(1, (int)(Remaining - Clock.Elapsed).TotalMilliseconds) });
+        await WriteAsync(Key, Audio with { Pcm = Bytes }, Token);
+        await FinishAsync(Key, Token);
     }
 
     public AudioChunk? ResponseCue(LiveReply Reply, RequestResult Result)
@@ -153,7 +183,7 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
 
     private void ShowPlayback(Transmission Tx)
     {
-        if (Tx.Reply == WakeReply || Tx.Cancelled || Tx.Sequence == 0) return;
+        if (Tx.Reply == CueReply || Tx.Cancelled || Tx.Sequence == 0) return;
         Ring?.Show(Tx.Error ? OfficeLight.Error : Tx.Heard ? OfficeLight.Interrupted : OfficeLight.Speaking);
     }
 

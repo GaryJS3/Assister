@@ -70,7 +70,7 @@ internal sealed class OfficeRing(Func<object, Task> Send, ILogger? Log)
                     var Next = Window * ((13 - Remaining) / 12d);
                     await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, (Next - Clock.Elapsed).TotalMilliseconds)), Token);
                 }
-                else if (State is OfficeLight.Thinking or OfficeLight.Error)
+                else if (State is OfficeLight.Thinking or OfficeLight.Speaking or OfficeLight.Error)
                     await Task.Delay(40, Token);
                 else return;
             }
@@ -82,7 +82,7 @@ internal sealed class OfficeRing(Func<object, Task> Send, ILogger? Log)
     internal static object FrameAt(OfficeLight State, TimeSpan Elapsed, int Remaining)
     {
         const int Level = 160;
-        var Phase = Math.Cos(Math.Tau * Elapsed.TotalMilliseconds / (State == OfficeLight.Error ? 900 : 640));
+        var Phase = Math.Cos(Math.Tau * Elapsed.TotalMilliseconds / (State == OfficeLight.Thinking ? 640 : 900));
         var Fade = (int)Math.Round(Level * (1 + Phase) / 2);
         return new
         {
@@ -93,8 +93,8 @@ internal sealed class OfficeRing(Func<object, Task> Send, ILogger? Log)
                 var (r, g, b) = State switch
                 {
                     OfficeLight.Listening => (0, 0, Level),
-                    OfficeLight.Thinking => (Level - Blue, 0, Blue),
-                    OfficeLight.Speaking => (0, Level, 0),
+                    OfficeLight.Thinking => (0, Level - Blue, Blue),
+                    OfficeLight.Speaking => (0, 32 + Fade * 4 / 5, 0),
                     OfficeLight.Interrupted => id % 2 == 0 ? (0, Level, 0) : (0, 0, Level),
                     OfficeLight.FollowUp when id < Remaining => (0, 0, Level),
                     OfficeLight.Error => (24 + Fade, 0, 0),
