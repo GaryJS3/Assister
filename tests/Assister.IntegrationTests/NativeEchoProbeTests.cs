@@ -191,6 +191,8 @@ public sealed class NativeEchoProbeTests
     [InlineData("pilot")]
     [InlineData("pilot-louder")]
     [InlineData("pilot-window")]
+    [InlineData("office-error")]
+    [InlineData("office-success")]
     public async Task ConfirmedAudioIsBoundToOneSession(string Scenario)
     {
         using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -198,7 +200,8 @@ public sealed class NativeEchoProbeTests
         using var Listener = new TcpListener(IPAddress.Loopback, 0);
         Listener.Start();
         var History = Path.GetTempFileName();
-        var Pilot = Scenario is "pilot" or "pilot-louder" or "pilot-window";
+        var Office = Scenario is "office-error" or "office-success";
+        var Pilot = Office || Scenario is "pilot" or "pilot-louder" or "pilot-window";
         int? Divisor = Scenario == "pilot-louder" ? 4 : null;
         using var Second = new TcpListener(IPAddress.Loopback, 0);
         if (Pilot) Second.Start();
@@ -207,13 +210,13 @@ public sealed class NativeEchoProbeTests
         var Fixture = Bench && !Pilot ? Path.GetTempFileName() : null;
         if (Fixture != null) File.WriteAllBytes(Fixture, Enumerable.Repeat((byte)4, Tagged ? 96000 : 40000).ToArray());
         await using var Host = new Application(((IPEndPoint)Listener.LocalEndpoint).Port, "0.85", History, Fixture,
-            Pilot ? ((IPEndPoint)Second.LocalEndpoint).Port : null, Divisor);
+            Pilot ? ((IPEndPoint)Second.LocalEndpoint).Port : null, Divisor, Office);
         var Client = Host.Server.CreateWebSocketClient();
         Client.ConfigureRequest = Request => Request.Headers["X-EM-Token"] = Secret;
         using var Control = await Client.ConnectAsync(new("wss://localhost/control"), Token);
         await Send(Control, new { type = "register", device_id = "office",
             capabilities = new[] { "mic", "oww_local_only", "assister_wake_probe_v1", "assister_confirm_v1", "output_chain",
-                Tagged ? "assister_duplex_v1" : "legacy", Scenario == "pilot-window" ? "leds" : "no-ring" } });
+                Tagged ? "assister_duplex_v1" : "legacy", Office || Scenario == "pilot-window" ? "leds" : "no-ring" } });
         var Ack = await Read();
         var Epoch = Ack.GetProperty("epoch").GetString();
         Assert.False(string.IsNullOrEmpty(Epoch));
@@ -252,14 +255,47 @@ public sealed class NativeEchoProbeTests
             if (Pilot)
             {
                 Assert.Equal(18000, Result.GetProperty("limit_ms").GetInt32());
+                if (Office)
+                {
+                    Assert.All((await Read()).GetProperty("leds").EnumerateArray(),
+                        Pixel => Assert.Equal(160, Pixel.GetProperty("b").GetInt32()));
+                    Assert.Equal(17, (await Read()).GetProperty("reply").GetInt32());
+                    await Drain(17, "awake");
+                    Assert.InRange((await Read()).GetProperty("limit_ms").GetInt32(), 1, 18000);
+                }
                 for (byte I = 1; I < 19; I++)
                 {
                     Frame.AsSpan(7).Fill(I is >= 4 and < 8 ? (byte)6 : (byte)0);
                     await Mic(I);
                 }
-                await Answer("Forecast");
+                await Answer(Scenario == "office-success" ? "Temperature" : "Forecast");
                 var Start = await Read();
                 Assert.Equal("reply_start", Start.GetProperty("type").GetString());
+                if (Office)
+                {
+                    Assert.Equal(18, Start.GetProperty("reply").GetInt32());
+                    var Failed = Scenario == "office-error";
+                    await Drain(18, Failed ? "error" : "confirmed");
+                    var Reds = new HashSet<int>();
+                    var Green = false;
+                    while (true)
+                    {
+                        var Event = await Read();
+                        if (Event.GetProperty("type").GetString() == "listen_idle") break;
+                        var Pixels = Event.GetProperty("leds");
+                        Green |= Pixels.EnumerateArray().All(P => P.GetProperty("g").GetInt32() == 160);
+                        if (Pixels.EnumerateArray().All(P => P.GetProperty("b").GetInt32() == 0))
+                            Reds.Add(Pixels[0].GetProperty("r").GetInt32());
+                    }
+                    Assert.Equal(!Failed, Green);
+                    if (Failed) Assert.True(Reds.Count >= 2);
+                    for (var Count = 12; Count >= 10; Count--)
+                        Assert.Equal(Count, (await Read()).GetProperty("leds").EnumerateArray()
+                            .Count(P => P.GetProperty("b").GetInt32() == 160));
+                    await Send(Control, new { type = "mute_state", muted = true });
+                    File.Delete(History);
+                    return;
+                }
                 Assert.Equal(17, Start.GetProperty("reply").GetInt32());
                 Task Status(string State, int Taken) => Send(Control, new { type = "reply_status", session = Session,
                     reply = 17, state = State, taken = Taken, played = 0, gaps = 0 });
@@ -280,13 +316,18 @@ public sealed class NativeEchoProbeTests
                     for (var Index = 0; Index < 12; Index++)
                     {
                         Assert.Equal(Index, Pixels[Index].GetProperty("id").GetInt32());
-                        Assert.Equal(Index % 3 == 0 ? 140 : 0, Pixels[Index].GetProperty("b").GetInt32());
+                        Assert.Equal(Index % 2 == 0 ? 160 : 0, Pixels[Index].GetProperty("b").GetInt32());
+                        Assert.Equal(Index % 2 == 0 ? 0 : 160, Pixels[Index].GetProperty("r").GetInt32());
                     }
                 }
                 await Synthesize();
                 if (Scenario == "pilot-window")
-                    Assert.All((await Read()).GetProperty("leds").EnumerateArray(),
-                        Pixel => Assert.Equal(125, Pixel.GetProperty("g").GetInt32()));
+                {
+                    JsonElement Pixels;
+                    do { Pixels = (await Read()).GetProperty("leds"); }
+                    while (Pixels[0].GetProperty("g").GetInt32() == 0);
+                    Assert.All(Pixels.EnumerateArray(), Pixel => Assert.Equal(160, Pixel.GetProperty("g").GetInt32()));
+                }
                 var Packet = new byte[4115];
                 var Output = new byte[4096 * Window];
                 for (int I = 0; I < Window; I++)
@@ -321,8 +362,17 @@ public sealed class NativeEchoProbeTests
                     await Mic(I);
                 }
                 Assert.True((await Read()).GetProperty("duck").GetBoolean());
+                if (Scenario == "pilot-window")
+                {
+                    var Mixed = (await Read()).GetProperty("leds").EnumerateArray().ToArray();
+                    Assert.Equal(6, Mixed.Count(Pixel => Pixel.GetProperty("g").GetInt32() == 160));
+                    Assert.Equal(6, Mixed.Count(Pixel => Pixel.GetProperty("b").GetInt32() == 160));
+                }
                 await Answer("So", Listener, 17);
                 await Answer("Stop", Second, 17);
+                if (Scenario == "pilot-window")
+                    Assert.All((await Read()).GetProperty("leds").EnumerateArray(),
+                        Pixel => Assert.Equal(0, Pixel.GetProperty("g").GetInt32() + Pixel.GetProperty("b").GetInt32()));
                 Assert.Equal("listen_close", (await Read()).GetProperty("type").GetString());
                 Assert.Equal("reply_cancel", (await Read()).GetProperty("type").GetString());
                 if (Scenario == "pilot-window")
@@ -456,6 +506,34 @@ public sealed class NativeEchoProbeTests
         Assert.False(Listener.Pending());
         File.Delete(History);
 
+        async Task Drain(int Id, string Name)
+        {
+            var Cue = ToneCatalog.Render(Host.Services.GetRequiredService<ToneCatalog>().Read(Name));
+            var Buffer = new byte[4115];
+            var Taken = 0;
+            var Samples = 0;
+            Task Report(string State) => Send(Control, new { type = "reply_status", session = Session,
+                reply = Id, state = State, taken = Taken, played = Samples, gaps = 0 });
+            await Report("ready");
+            if (Id == 18) await Synthesize();
+            while (true)
+            {
+                var Part = await Data.ReceiveAsync(Buffer.AsMemory(), Token);
+                if (Buffer[0] == 9) break;
+                Assert.Equal(8, Buffer[0]);
+                var Count = (Part.Count - 19) / 2;
+                for (int I = 0; I < Count && Samples + I < Cue.Pcm.Length / 2; I++)
+                    Assert.Equal(BinaryPrimitives.ReadInt16LittleEndian(Cue.Pcm.Span[((Samples + I) * 2)..]) / 10,
+                        BinaryPrimitives.ReadInt16LittleEndian(Buffer.AsSpan(19 + 2 * I)));
+                Samples += Count;
+                Taken++;
+                await Report("playing");
+            }
+            Assert.Equal(Cue.Pcm.Length / 2 + (Id == 18 ? 2048 * 18 : 0), Samples);
+            if (Id == 18) await Task.Delay(160, Token);
+            await Report("finished");
+        }
+
         async Task Synthesize()
         {
             for (var I = 0; I < 2; I++)
@@ -498,9 +576,18 @@ public sealed class NativeEchoProbeTests
         }
     }
 
-    private sealed class Simulator : ILivePilotCoordinator
+    private sealed class TestAssistant : Simulator, ILiveAssistantCoordinator
     {
-        public Task<RequestResult> ProcessAsync(UserRequest Request, CancellationToken Token) => throw new NotSupportedException();
+        public override Task<RequestResult> ProcessAsync(UserRequest Request, CancellationToken Token) =>
+            Task.FromResult(Request.Message.Equals("Temperature", StringComparison.OrdinalIgnoreCase)
+                ? new RequestResult("Seventy degrees.", null, "test", Guid.Empty, "succeeded", [], null, 0)
+                : new RequestResult("Operation failed.", null, "test", Guid.Empty, "failed", [], null, 0));
+        public Task ReportListeningAsync(Guid Run, Assister.Diagnostics.ListeningReport Report) => Task.CompletedTask;
+    }
+
+    private class Simulator : ILivePilotCoordinator
+    {
+        public virtual Task<RequestResult> ProcessAsync(UserRequest Request, CancellationToken Token) => throw new NotSupportedException();
         public async Task<RequestResult> ProcessStreamingAsync(UserRequest Request, Func<string, CancellationToken, Task> OnText,
             CancellationToken Token)
         {
@@ -510,11 +597,12 @@ public sealed class NativeEchoProbeTests
     }
 
     private sealed class Application(int Port, string? DeviceThreshold = null, string? History = null, string? Fixture = null,
-        int? StopPort = null, int? Divisor = null) : WebApplicationFactory<Program>
+        int? StopPort = null, int? Divisor = null, bool Office = false) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder Builder)
         {
-            if (StopPort != null) Builder.ConfigureServices(Services => Services.AddScoped<ILivePilotCoordinator, Simulator>());
+            if (Office) Builder.ConfigureServices(Services => Services.AddScoped<ILiveAssistantCoordinator, TestAssistant>());
+            else if (StopPort != null) Builder.ConfigureServices(Services => Services.AddScoped<ILivePilotCoordinator, Simulator>());
             Builder.ConfigureAppConfiguration((_, Config) =>
             Config.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -523,7 +611,8 @@ public sealed class NativeEchoProbeTests
                 ["NativeEcho:VerifierHost"] = "127.0.0.1", ["NativeEcho:VerifierPort"] = Port.ToString(),
                 ["NativeEcho:DeviceThreshold"] = DeviceThreshold,
                 ["NativeEcho:DuplexFixture"] = Fixture,
-                ["NativeEcho:ConversationPilot"] = (StopPort != null).ToString(),
+                ["NativeEcho:ConversationPilot"] = (!Office && StopPort != null).ToString(),
+                ["NativeEcho:Assistant"] = Office.ToString(), ["NativeEcho:Area"] = "office",
                 ["NativeEcho:PilotVoiceDivisor"] = Divisor?.ToString(),
                 ["NativeEcho:SessionSeconds"] = "18", ["NativeEcho:PiperPort"] = Port.ToString(),
                 ["NativeEcho:VerifyStop"] = (StopPort != null).ToString(),

@@ -16,6 +16,7 @@ public sealed class LiveAnswer(LiveReply Reply, ILiveVoiceEndpoint Output, IText
         { SingleReader = true, SingleWriter = true });
     private int Characters;
     private long Samples;
+    private AudioChunk? Cue;
 
     public string[] Unfinished(PlaybackReceipt Receipt)
     {
@@ -80,13 +81,26 @@ public sealed class LiveAnswer(LiveReply Reply, ILiveVoiceEndpoint Output, IText
         var Buffer = new SentenceBuffer(EarlyPhrases);
         try
         {
-            var Result = await Coordinator.ProcessStreamingAsync(Request, async (Delta, Token) =>
+            async Task AppendAsync(string Delta, CancellationToken Token)
             {
                 Token.ThrowIfCancellationRequested();
                 if (Speech.IsCancellationRequested) return;
                 foreach (var Text in Buffer.Append(Delta))
                     await EnqueueAsync(Text, Speech);
-            }, Work);
+            }
+            RequestResult Result;
+            if (Coordinator is ILiveAssistantCoordinator && Output is ILiveFeedback Feedback)
+            {
+                // The Office controller returns a complete approved result. Select
+                // feedback before the first phrase can reach the synthesis worker.
+                Result = await Coordinator.ProcessAsync(Request, Work);
+                if (!Speech.IsCancellationRequested)
+                {
+                    Cue = Feedback.ResponseCue(Reply, Result);
+                    await AppendAsync(Result.SpokenResponse ?? VoiceFormatter.Format(Result.Response), Work);
+                }
+            }
+            else Result = await Coordinator.ProcessStreamingAsync(Request, AppendAsync, Work);
             if (!Speech.IsCancellationRequested)
                 foreach (var Text in Buffer.Append("", Final: true)) await EnqueueAsync(Text, Speech);
             Queue.Writer.TryComplete();
@@ -163,6 +177,14 @@ public sealed class LiveAnswer(LiveReply Reply, ILiveVoiceEndpoint Output, IText
             await foreach (var Block in StreamingWave.Pcm48kAsync(Audio, Synthesis))
             {
                 Synthesis.ThrowIfCancellationRequested();
+                if (Cue != null)
+                {
+                    // Wait for speech before starting playback. Count the prefix
+                    // in receipt offsets so resume never skips a phrase.
+                    await Blocks.WriteAsync(Cue.Pcm, Synthesis);
+                    Samples += Cue.Pcm.Length / 2;
+                    Cue = null;
+                }
                 await Blocks.WriteAsync(Block, Synthesis);
                 Samples += Block.Length / 2;
             }

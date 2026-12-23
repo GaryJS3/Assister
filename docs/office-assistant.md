@@ -6,16 +6,20 @@ Try “What was the highest outdoor temperature yesterday?” and then “And wh
 
 ## Office ring
 
-The updated live host uses the Echo's `leds` capability. The installed versions listed below predate this change.
+The Office host sends 12 RGB pixels per frame over the authenticated control connection. It only sends frames when the device advertises `leds`. The firmware still owns hardware mute and link loss.
 
 | Ring | Meaning |
 | --- | --- |
-| Blue | The Echo confirmed the wake and is listening. |
-| Four violet dots | The device accepted a reply start. Assister is preparing the answer or synthesizing speech. |
-| Full teal | The host is sending reply audio or waiting for playback to finish. |
-| Six dim blue dots | The follow-up window is open. |
+| Full blue | The Echo accepted the wake and is listening for a request. |
+| Alternating blue and red | Assister is preparing a reply. Adjacent colors crossfade and swap every 320 ms. |
+| Full green | Reply audio is streaming or playing. |
+| Six green and six blue dots | The host detected speech during playback and lowered the reply volume. |
+| Shrinking blue arc | The follow-up window is open. Each LED represents one twelfth of the remaining window at its start. |
+| Pulsing red | The controller reported a failed, unavailable, denied, rejected or error result. The pulse lasts through the error reply. |
 
-The firmware owns mute, link loss and clearing the ring on session close. The host sends complete static frames so a repeating animation cannot repaint the ring after a local timeout.
+Each new state cancels the previous animation. Closing the session clears the ring. Follow-up timing uses the active window for that reply, including device-specific settings.
+
+The dedicated assistant reuses the TurnBased tone catalog. The `awake` cue starts after the first microphone frame proves activation. The `confirmed` or `error` cue precedes approved speech in the same playback stream. Both use the Office volume divisor and playback echo reference. Set `Voice__Tones__Enabled=false` on the host to silence the cues. Stop and idle expiry remain silent.
 
 Each of the 12 positions accepts independent RGB channels from 0 to 255. For example, `{"type":"leds","listening":false,"leds":[{"id":0,"r":0,"g":125,"b":115}]}` updates only pixel 0. The other pixels keep their previous values. Set all 12 explicitly for a complete scene. The listening flag allows the firmware to overlay microphone direction when available.
 

@@ -119,6 +119,7 @@ public sealed class LiveVoiceSession
     {
         using var Life = CancellationTokenSource.CreateLinkedTokenSource(Token);
         var Running = Life.Token;
+        var FirstFrame = true;
         try
         {
             while (Rules.Phase != ListeningPhase.Closed)
@@ -153,7 +154,14 @@ public sealed class LiveVoiceSession
                 {
                     case Frame Audio:
                         if (Audio.Session == Rules.Session && Listening && Clock.Elapsed < Rules.Until)
+                        {
                             await AppendAsync(Audio, Running);
+                            // Wait for proof the device accepted the grant. The socket
+                            // reader keeps queuing microphone frames during the cue.
+                            if (FirstFrame && AssistantArea != null && Output is ILiveFeedback Feedback)
+                                await Feedback.ListeningAsync(Rules.Session, NextId, Rules.Until - Clock.Elapsed, true, Running);
+                            FirstFrame = false;
+                        }
                         else Array.Clear(Audio.Pcm);
                         break;
                     case PreviewResult Preview when ReferenceEquals(PendingPreview, Preview.Check):
@@ -449,7 +457,12 @@ public sealed class LiveVoiceSession
             if (WakeOnly)
             {
                 Rules.AwaitFreshRequest(Clock.Elapsed);
-                await FollowUpAsync();
+                if (Output is ILiveFeedback Feedback)
+                {
+                    lock (GrantLock) Cutoff = Rules.Until;
+                    await Feedback.ListeningAsync(Rules.Session, NextId, Rules.Until - Clock.Elapsed, Fresh, Token);
+                }
+                else await FollowUpAsync();
                 return;
             }
         }

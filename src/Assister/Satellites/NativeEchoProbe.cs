@@ -142,7 +142,7 @@ public static class NativeEchoProbe
                         Seconds, Pilot ? new(new(Settings["PiperHost"] ?? Host!, Settings.GetValue("PiperPort", 10200), 5)) : null,
                         ClockOnly, VerifyStop ? new(new(Host!, Settings.GetValue("StopVerifierPort", 10300), 2)) : null,
                         VoiceDivisor, Settings.GetValue("EarlyRestore", false), Settings.GetValue("EarlyStop", false), Area,
-                        Caps.Contains("leds"))
+                        Caps.Contains("leds"), Assistant ? new ToneCatalog(App.Environment, App.Configuration) : null)
                     : null;
                 lock (Sync) { Owner = Lifetime; Link = Active; }
                 App.Logger.LogInformation("Native probe control registered");

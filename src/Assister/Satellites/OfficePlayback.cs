@@ -9,7 +9,8 @@ namespace Assister.Satellites;
 // One writer per reply. The next reply cannot start until a terminal device
 // report and the previous writer's exit. Control never waits for queue space.
 internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, Func<TimeSpan> Remaining,
-    Action Abort, int VoiceDivisor = 1, ILogger? Log = null, bool Ring = false) : ILiveVoiceEndpoint
+    Action Abort, int VoiceDivisor = 1, ILogger? Log = null, OfficeRing? Ring = null, ToneCatalog? Tones = null)
+    : ILiveVoiceEndpoint, ILiveFeedback
 {
     public const string Feature = "assister_duplex_v1";
     public RealTimeTransportCapabilities Capabilities => new(true, true, true, Remaining() > TimeSpan.Zero, Remaining());
@@ -39,6 +40,7 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         public uint Sequence, Samples, Taken, Played;
         public volatile bool Ending, Cancelled;
         public bool Lowered;
+        public bool Error, Heard;
     }
 
     public void Report(JsonElement Message)
@@ -90,7 +92,7 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
     public Task StartAsync(LiveReply Reply, CancellationToken Token) => StartAsync(Reply, false, Token);
     public Task StartPromptAsync(LiveReply Reply, CancellationToken Token) => StartAsync(Reply, true, Token);
 
-    private async Task StartAsync(LiveReply Reply, bool Prompt, CancellationToken Token)
+    private async Task StartAsync(LiveReply Reply, bool Prompt, CancellationToken Token, bool Wake = false)
     {
         var Tx = new Transmission(Reply);
         lock (Sync)
@@ -102,19 +104,58 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         }
         await Send(new { type = "reply_start", session = Reply.Session, reply = Reply.Id, rate = OutputRate, prompt = Prompt });
         await Acknowledge(Tx.Ready.Task, Token);
-        await PaintAsync(80, 20, 140, 3);
+        if (Prompt) Ring?.Renew();
+        if (!Wake) Ring?.Show(OfficeLight.Thinking);
     }
 
-    // Static frames let the firmware clear the ring locally on grant expiry.
-    // Always replace all twelve pixels, including the dark ones.
-    private Task PaintAsync(int Red, int Green, int Blue, int Stride) =>
-        Ring ? Send(new
+    public void StopRing() => Ring?.Close();
+
+    private AudioChunk? Cue(string Name)
+    {
+        if (Tones is not { Enabled: true }) return null;
+        try { return ToneCatalog.Render(Tones.Read(Name)); }
+        catch (Exception Error) when (Error is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
         {
-            type = "leds", listening = false,
-            leds = Enumerable.Range(0, 12).Select(id => id % Stride == 0
-                ? new { id, r = Red, g = Green, b = Blue }
-                : new { id, r = 0, g = 0, b = 0 })
-        }) : Task.CompletedTask;
+            Log?.LogWarning("Office cue {Name} unavailable ({Kind})", Name, Error.GetType().Name);
+            return null;
+        }
+    }
+
+    private LiveReply? WakeReply;
+
+    public async Task ListeningAsync(uint Session, Func<uint> NextId, TimeSpan Window, bool PlayCue, CancellationToken Token)
+    {
+        var Clock = System.Diagnostics.Stopwatch.StartNew();
+        Ring?.Show(OfficeLight.Listening);
+        if (PlayCue && Cue("awake") is { } Audio)
+        {
+            var Key = new LiveReply(Session, NextId());
+            WakeReply = Key;
+            await StartAsync(Key, false, Token, Wake: true);
+            await WriteAsync(Key, Audio, Token);
+            await FinishAsync(Key, Token);
+        }
+        // reply_start removes the device idle deadline. Restore the time
+        // remaining on the original window, without extending the grant.
+        await Send(new { type = "listen_idle", session = Session, limit_ms = Math.Max(1, (int)(Window - Clock.Elapsed).TotalMilliseconds) });
+    }
+
+    public AudioChunk? ResponseCue(LiveReply Reply, RequestResult Result)
+    {
+        var Error = Result.Outcome is "failed" or "error" or "unavailable" or "denied" or "rejected";
+        lock (Sync)
+        {
+            if (Current is not { } Tx || Tx.Reply != Reply || Tx.Cancelled) return null;
+            Tx.Error = Error;
+        }
+        return Cue(Error ? "error" : "confirmed");
+    }
+
+    private void ShowPlayback(Transmission Tx)
+    {
+        if (Tx.Reply == WakeReply || Tx.Cancelled || Tx.Sequence == 0) return;
+        Ring?.Show(Tx.Error ? OfficeLight.Error : Tx.Heard ? OfficeLight.Interrupted : OfficeLight.Speaking);
+    }
 
     private Transmission Find(LiveReply Reply)
     {
@@ -166,9 +207,13 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
                     BinaryPrimitives.WriteInt16LittleEndian(Packet.AsSpan(I),
                         (short)(BinaryPrimitives.ReadInt16LittleEndian(Packet.AsSpan(I)) / VoiceDivisor));
             if (End) Tx.Ending = true;
-            else { Tx.Sequence++; Tx.Samples += (uint)Tx.Count / 2; }
+            else
+            {
+                Tx.Sequence++;
+                Tx.Samples += (uint)Tx.Count / 2;
+                if (Tx.Sequence == 1) ShowPlayback(Tx);
+            }
         }
-        if (!End && Tx.Sequence == 1) await PaintAsync(0, 125, 115, 1);
         // Let an in-flight binary message finish intact across a speech cancel.
         using var Limit = new CancellationTokenSource(Timeout);
         try { await Socket.SendAsync(Tx.Packet.AsMemory(0, 19 + Tx.Count), WebSocketMessageType.Binary, true, Limit.Token); }
@@ -203,20 +248,34 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
     public Task DuckAsync(LiveReply Reply, bool Lower, CancellationToken Token)
     {
         Token.ThrowIfCancellationRequested();
-        return Send(new { type = "reply_volume", session = Reply.Session, reply = Reply.Id, duck = Lower });
+        var Pending = Send(new { type = "reply_volume", session = Reply.Session, reply = Reply.Id, duck = Lower });
+        lock (Sync)
+        {
+            var Tx = Find(Reply);
+            Tx.Heard = Lower;
+            ShowPlayback(Tx);
+        }
+        return Pending;
     }
 
-    public Task CloseCaptureAsync(uint Session) => Send(new { type = "listen_close", session = Session });
+    public Task CloseCaptureAsync(uint Session)
+    {
+        StopRing();
+        return Send(new { type = "listen_close", session = Session });
+    }
 
     public async Task FollowUpAsync(uint Session, TimeSpan Duration)
     {
         await Send(new { type = "listen_idle", session = Session, limit_ms = (int)Duration.TotalMilliseconds });
-        await PaintAsync(0, 35, 75, 2);
+        Ring?.Show(OfficeLight.FollowUp, Duration);
     }
 
-    public Task ChangeCaptureAsync(uint Previous, uint Fresh, TimeSpan Duration, bool Confirmation) =>
-        Send(new { type = "listen_change", previous = Previous, session = Fresh,
+    public async Task ChangeCaptureAsync(uint Previous, uint Fresh, TimeSpan Duration, bool Confirmation)
+    {
+        await Send(new { type = "listen_change", previous = Previous, session = Fresh,
             limit_ms = (int)Duration.TotalMilliseconds, confirmation = Confirmation });
+        if (Confirmation) Ring?.Show(OfficeLight.Listening);
+    }
 
     private async Task Acknowledge(Task Receipt, CancellationToken Token)
     {

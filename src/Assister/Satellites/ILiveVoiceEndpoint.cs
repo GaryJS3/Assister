@@ -7,6 +7,12 @@ public readonly record struct LiveReply(uint Session, uint Id);
 public sealed record PlaybackReceipt(LiveReply Reply, bool Cancelled, long PlayedSamples, uint Gaps);
 public readonly record struct LiveFrame(uint Session, ushort Sequence, AudioChunk Audio);
 
+internal interface ILiveFeedback
+{
+    Task ListeningAsync(uint Session, Func<uint> NextId, TimeSpan Window, bool PlayCue, CancellationToken Token);
+    AudioChunk? ResponseCue(LiveReply Reply, RequestResult Result);
+}
+
 // An instance belongs to one authenticated connection. Playback positions are
 // conservative mono sample offsets at OutputRate, never packet counts.
 public interface ILiveVoiceEndpoint
