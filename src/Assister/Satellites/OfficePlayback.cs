@@ -9,7 +9,7 @@ namespace Assister.Satellites;
 // One writer per reply. The next reply cannot start until a terminal device
 // report and the previous writer's exit. Control never waits for queue space.
 internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, Func<TimeSpan> Remaining,
-    Action Abort, int VoiceDivisor = 1, ILogger? Log = null) : ILiveVoiceEndpoint
+    Action Abort, int VoiceDivisor = 1, ILogger? Log = null, bool Ring = false) : ILiveVoiceEndpoint
 {
     public const string Feature = "assister_duplex_v1";
     public RealTimeTransportCapabilities Capabilities => new(true, true, true, Remaining() > TimeSpan.Zero, Remaining());
@@ -102,7 +102,19 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         }
         await Send(new { type = "reply_start", session = Reply.Session, reply = Reply.Id, rate = OutputRate, prompt = Prompt });
         await Acknowledge(Tx.Ready.Task, Token);
+        await PaintAsync(80, 20, 140, 3);
     }
+
+    // Static frames let the firmware clear the ring locally on grant expiry.
+    // Always replace all twelve pixels, including the dark ones.
+    private Task PaintAsync(int Red, int Green, int Blue, int Stride) =>
+        Ring ? Send(new
+        {
+            type = "leds", listening = false,
+            leds = Enumerable.Range(0, 12).Select(id => id % Stride == 0
+                ? new { id, r = Red, g = Green, b = Blue }
+                : new { id, r = 0, g = 0, b = 0 })
+        }) : Task.CompletedTask;
 
     private Transmission Find(LiveReply Reply)
     {
@@ -156,6 +168,7 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
             if (End) Tx.Ending = true;
             else { Tx.Sequence++; Tx.Samples += (uint)Tx.Count / 2; }
         }
+        if (!End && Tx.Sequence == 1) await PaintAsync(0, 125, 115, 1);
         // Let an in-flight binary message finish intact across a speech cancel.
         using var Limit = new CancellationTokenSource(Timeout);
         try { await Socket.SendAsync(Tx.Packet.AsMemory(0, 19 + Tx.Count), WebSocketMessageType.Binary, true, Limit.Token); }
@@ -195,8 +208,11 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
 
     public Task CloseCaptureAsync(uint Session) => Send(new { type = "listen_close", session = Session });
 
-    public Task FollowUpAsync(uint Session, TimeSpan Duration) =>
-        Send(new { type = "listen_idle", session = Session, limit_ms = (int)Duration.TotalMilliseconds });
+    public async Task FollowUpAsync(uint Session, TimeSpan Duration)
+    {
+        await Send(new { type = "listen_idle", session = Session, limit_ms = (int)Duration.TotalMilliseconds });
+        await PaintAsync(0, 35, 75, 2);
+    }
 
     public Task ChangeCaptureAsync(uint Previous, uint Fresh, TimeSpan Duration, bool Confirmation) =>
         Send(new { type = "listen_change", previous = Previous, session = Fresh,

@@ -141,7 +141,8 @@ public static class NativeEchoProbe
                         Send, App.Logger, Lifetime, Reply, Tagged, Pilot ? App.Services.GetRequiredService<IServiceScopeFactory>() : null,
                         Seconds, Pilot ? new(new(Settings["PiperHost"] ?? Host!, Settings.GetValue("PiperPort", 10200), 5)) : null,
                         ClockOnly, VerifyStop ? new(new(Host!, Settings.GetValue("StopVerifierPort", 10300), 2)) : null,
-                        VoiceDivisor, Settings.GetValue("EarlyRestore", false), Settings.GetValue("EarlyStop", false), Area)
+                        VoiceDivisor, Settings.GetValue("EarlyRestore", false), Settings.GetValue("EarlyStop", false), Area,
+                        Caps.Contains("leds"))
                     : null;
                 lock (Sync) { Owner = Lifetime; Link = Active; }
                 App.Logger.LogInformation("Native probe control registered");

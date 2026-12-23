@@ -213,7 +213,7 @@ public sealed class NativeEchoProbeTests
         using var Control = await Client.ConnectAsync(new("wss://localhost/control"), Token);
         await Send(Control, new { type = "register", device_id = "office",
             capabilities = new[] { "mic", "oww_local_only", "assister_wake_probe_v1", "assister_confirm_v1", "output_chain",
-                Tagged ? "assister_duplex_v1" : "legacy" } });
+                Tagged ? "assister_duplex_v1" : "legacy", Scenario == "pilot-window" ? "leds" : "no-ring" } });
         var Ack = await Read();
         var Epoch = Ack.GetProperty("epoch").GetString();
         Assert.False(string.IsNullOrEmpty(Epoch));
@@ -271,7 +271,22 @@ public sealed class NativeEchoProbeTests
                             reply = 17, state = "ready", taken = 0, played = 0, capacity = Window });
                 }
                 else await Status("ready", 0);
+                if (Scenario == "pilot-window")
+                {
+                    var Processing = await Read();
+                    Assert.Equal("leds", Processing.GetProperty("type").GetString());
+                    var Pixels = Processing.GetProperty("leds");
+                    Assert.Equal(12, Pixels.GetArrayLength());
+                    for (var Index = 0; Index < 12; Index++)
+                    {
+                        Assert.Equal(Index, Pixels[Index].GetProperty("id").GetInt32());
+                        Assert.Equal(Index % 3 == 0 ? 140 : 0, Pixels[Index].GetProperty("b").GetInt32());
+                    }
+                }
                 await Synthesize();
+                if (Scenario == "pilot-window")
+                    Assert.All((await Read()).GetProperty("leds").EnumerateArray(),
+                        Pixel => Assert.Equal(125, Pixel.GetProperty("g").GetInt32()));
                 var Packet = new byte[4115];
                 var Output = new byte[4096 * Window];
                 for (int I = 0; I < Window; I++)

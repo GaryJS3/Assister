@@ -4,6 +4,23 @@ Office runs real Assister requests. Say “Hey Jarvis”, pause briefly, then as
 
 Try “What was the highest outdoor temperature yesterday?” and then “And what was the lowest?” For a separate command, say “Hey Jarvis” again. A repeated wake interrupts playback and starts a fresh conversation, even if the request follows in a separate utterance. It clears pending choices and any saved audio continuation. It cannot undo actions already sent.
 
+## Office ring
+
+The updated live host uses the Echo's `leds` capability. The installed versions listed below predate this change.
+
+| Ring | Meaning |
+| --- | --- |
+| Blue | The Echo confirmed the wake and is listening. |
+| Four violet dots | The device accepted a reply start. Assister is preparing the answer or synthesizing speech. |
+| Full teal | The host is sending reply audio or waiting for playback to finish. |
+| Six dim blue dots | The follow-up window is open. |
+
+The firmware owns mute, link loss and clearing the ring on session close. The host sends complete static frames so a repeating animation cannot repaint the ring after a local timeout.
+
+Each of the 12 positions accepts independent RGB channels from 0 to 255. For example, `{"type":"leds","listening":false,"leds":[{"id":0,"r":0,"g":125,"b":115}]}` updates only pixel 0. The other pixels keep their previous values. Set all 12 explicitly for a complete scene. The listening flag allows the firmware to overlay microphone direction when available.
+
+The separate `led_anim` capability supports `off`, `solid`, `spin`, `rotate`, `pulse` and `meter`. Use a 12-entry RGB palette for a custom solid or rotating arrangement. Spin takes head and trail colors. Meter follows speaker level. The firmware accepts `periodMs` for animation timing and `ttlSec` for automatic expiry.
+
 ## Follow-up listening
 
 With the updated controller and live host, the idle timer starts at playback completion. Configure each Echo under **Devices → Voice → Follow-up listening**. Saving requires the device admin token. Values range from 1 to 30 seconds and apply from the next live request. These settings only affect the dedicated live host.

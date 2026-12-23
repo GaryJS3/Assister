@@ -14,7 +14,7 @@ internal sealed class ConfirmedWakeLink(
     Func<object, Task> Send, ILogger Log, CancellationTokenSource Owner, byte[]? Fixture = null, bool Tagged = false,
     IServiceScopeFactory? Pilot = null, int Seconds = 300, WyomingTextToSpeechProvider? Piper = null, bool ClockOnly = false,
     WyomingSpeechToTextProvider? StopVerifier = null, int VoiceDivisor = 10, bool EarlyRestore = false, bool EarlyStop = false,
-    string? AssistantArea = null)
+    string? AssistantArea = null, bool Ring = false)
 {
     public const string Feature = "assister_confirm_v1";
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
@@ -169,7 +169,7 @@ internal sealed class ConfirmedWakeLink(
             {
                 var Duration = TimeSpan.FromSeconds(Seconds);
                 var Turn = Current;
-                Player = new(Attached, Send, () => Live?.Remaining ?? Duration - Turn.Clock.Elapsed, AbortLink, VoiceDivisor, Log);
+                Player = new(Attached, Send, () => Live?.Remaining ?? Duration - Turn.Clock.Elapsed, AbortLink, VoiceDivisor, Log, Ring);
                 Log.LogInformation("Live session {Session} granted for {Seconds}s divisor={Divisor} verifyStop={Check}",
                     Turn.Session, Seconds, VoiceDivisor, StopVerifier != null);
                 Live = new(Player, Asr, Piper!, Pilot, Device, Turn.Session, () => ++NextReply, Duration, Turn.Floor, Log,
