@@ -50,6 +50,10 @@ public sealed class IntentClassifier : IIntentEngine
     {
         var Text = Normalize(Message);
 
+        // Keep the target fixed and use only the last explicit percentage correction.
+        var Revision = Pattern(Text, @"^(?<command>(?:set|turn) (?:.+? )?lights?(?: in [\w '’-]+)? (?:to|at) )\d{1,3}\s*(?:%|percent)(?:,? i mean,? (?<level>\d{1,3})\s*(?:%|percent))+$");
+        if (Revision.Success) { Text = Revision.Groups["command"].Value + Revision.Groups["level"].Value + "%"; }
+
         // Only collapse a power-on followed by a speed for that same fan.
         var Compound = Pattern(Text, @"^(?:set (?<target>.+?) to on|(?:turn|switch) (?:on (?<target>.+?)|(?<target>.+?) on)),? (?:and (?:then )?|then )set (?:it|its speed) to (?<percent>[1-9]\d{0,8})\s*(?:percent|%)(?: speed)?$");
         if (Compound.Success)

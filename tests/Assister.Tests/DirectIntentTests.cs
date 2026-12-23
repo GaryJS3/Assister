@@ -250,6 +250,21 @@ public sealed class DirectIntentTests
     }
 
     [Fact]
+    public void RoomLightCountTakesPrecedenceOverMatchingDeviceName()
+    {
+        var First = new HomeAssistantEntity("light.desk", "Office Lights", "office", "Office",
+            Json("""{"state":"on","attributes":{}}"""));
+        var Second = First with { EntityId = "light.lamp", Name = "Office Light" };
+        var Other = First with { EntityId = "light.other", AreaId = "hall", AreaName = "Hall" };
+        var Snapshot = new HomeAssistantSnapshot(false, [First, Second, Other], Json("{}"));
+        EntityResolutionResult Resolve(string Text) => new HomeAssistantEntityResolver()
+            .Resolve(new IntentClassifier().Classify(Text)!, "hall", Snapshot);
+        Assert.Equal([First, Second], Resolve("turn off office lights").Entities);
+        Assert.Equal([First, Second], Resolve("turn off office light").Alternatives);
+        Assert.Equal([Other], Resolve("turn off lights").Entities);
+    }
+
+    [Fact]
     public void FanQueryDoesNotMatchLightsSharingItsHomeAssistantDeviceName()
     {
         var Fan = new HomeAssistantEntity("fan.office_fan", "Office Fan", "office", "Office",

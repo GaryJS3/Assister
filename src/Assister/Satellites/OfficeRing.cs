@@ -68,7 +68,13 @@ internal sealed class OfficeRing(Func<object, Task> Send, ILogger? Log)
                 if (State == OfficeLight.FollowUp && Remaining > 0 && Window > TimeSpan.Zero)
                 {
                     var Next = Window * ((13 - Remaining) / 12d);
-                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, (Next - Clock.Elapsed).TotalMilliseconds)), Token);
+                    // A timer can resume just before the boundary. Wait for the
+                    // clock to cross it rather than sending the same LED count twice.
+                    while (Clock.Elapsed < Next)
+                    {
+                        var Delay = Math.Ceiling((Next - Clock.Elapsed).TotalMilliseconds);
+                        await Task.Delay(Math.Max(1, (int)Delay), Token);
+                    }
                 }
                 else if (State is OfficeLight.Thinking or OfficeLight.Speaking or OfficeLight.Error)
                     await Task.Delay(40, Token);

@@ -6,9 +6,10 @@ using System.Text.RegularExpressions;
 
 namespace Assister.Llm;
 
-public sealed class ControlNotConfirmedException(string? Response = null) : InvalidOperationException
+public sealed class ControlNotConfirmedException(string? Response = null, bool Rejected = false) : InvalidOperationException
 {
     public string? Response { get; } = Response;
+    public bool Rejected { get; } = Rejected;
 }
 public sealed class DeviceSearchFailedException : InvalidOperationException;
 public sealed class DeviceClarificationRequiredException(string Response) : InvalidOperationException(Response);
@@ -320,15 +321,21 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                         ControlAttempted = true;
                         ControlConfirmed = Context.RequestedControls.Count == 0 || Context.RequestedControls.IsSubsetOf(Context.CompletedControls);
                     }
-                    else if (Context.Control is not null && AcceptedCode.ValueKind == JsonValueKind.String && AcceptedCode.GetString() == "control_not_authorized")
+                    else if (AcceptedCode.ValueKind == JsonValueKind.String && AcceptedCode.GetString() == "control_not_authorized")
                     {
                         if (DeviceContext is not null) { DeviceContext.Pending = null; }
-                        throw new ControlNotConfirmedException(Context.CompletedControls.Count == 0
-                            ? "The proposed action didn't match your request, so I didn't change anything."
-                            : "I completed part of your request, but the next action didn't match it.");
+                        // A spurious write proposed during a read can still be followed by a read-only answer.
+                        if (Context.Control is not null || !Regex.IsMatch(Text,
+                            @"^\s*(?:what|where|which|who|why|how|is|are|did|don't|do not)\b|\b(?:when|unless|if)\b",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+                            throw new ControlNotConfirmedException(Context.CompletedControls.Count > 0
+                                ? "I completed part of your request, but the next action didn't match it."
+                                : Context.Control is null
+                                    ? "I couldn't match your words to a device command, so I blocked the change before sending it."
+                                    : "The proposed action didn't match your request, so I didn't change anything.", Rejected: true);
                     }
                     else if (ControlResult.RootElement.TryGetProperty("code", out var Code)
-                        && Code.GetString() is "search_required" or "ambiguous_targets" or "control_not_authorized" or "invalid_targets")
+                        && Code.GetString() is "search_required" or "ambiguous_targets" or "invalid_targets")
                     { ControlPrecondition = Context.Control is not null; }
                     else
                     {

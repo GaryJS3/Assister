@@ -26,8 +26,17 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         var Clock = Stopwatch.StartNew();
         using var Scope = Logger.BeginScope(new Dictionary<string, object> { ["RunId"] = TraceId, ["SatelliteId"] = Request.SatelliteId });
         EntityResolutionResult? Resolution = null;
+        var PreviousLevel = DeviceContext is { CanCorrectLevel: true } ? DeviceContext.RecentControl() : null;
+        var PreviousRejection = DeviceContext?.LastControlRejection;
+        if (DeviceContext is not null)
+        {
+            DeviceContext.CanCorrectLevel = false;
+            DeviceContext.LastControlRejection = null;
+        }
         RequestResult Result(string Text, string Outcome, string HandledBy = "direct-intent")
         {
+            // A partial tool sequence can leave a receipt even though the turn failed.
+            if (DeviceContext is not null && Outcome != "succeeded") { DeviceContext.CanCorrectLevel = false; }
             var Spoken = VoiceFormatter.Format(Text);
             using (var Step = RunTracing.Start("ResponseFormatting", "Response formatting", "Normalize the exact text that will be supplied to speech synthesis."))
             {
@@ -99,8 +108,13 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result("Volume command sent.", "succeeded", "satellite-volume");
         }
         DeviceContext?.Expire();
-        var CurrentControl = ControlRequest.Parse(Request.Message, DeviceContext);
-        var ClassifierText = Request.Message;
+        if (PreviousRejection is not null && LanguageParser.Normalize(Request.Message) is
+            "why" or "why not" or "why was it not authorized" or "why wasn't it authorized" or "why was that not authorized")
+            return Result(PreviousRejection, "succeeded", "action-receipt");
+
+        var Correction = PreviousLevel is null ? null : LevelCorrection(Request.Message, PreviousLevel);
+        var ClassifierText = Correction ?? Request.Message;
+        var CurrentControl = ControlRequest.Parse(ClassifierText, DeviceContext);
         if (CurrentControl is null && DeviceContext is { AwaitingStateQuery: true })
         {
             var Candidates = Cache.Snapshot().Entities.Where(Entity => DeviceContext.References.Any(Reference => Reference.EntityId == Entity.EntityId)).ToArray();
@@ -111,6 +125,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (CurrentControl is null && DeviceContext?.LastAttempted is { } LastAttempt
             && System.Text.RegularExpressions.Regex.IsMatch(LanguageParser.Normalize(Request.Message), @"^(?:did you|have you) (?:turn|switch|set|dim|change)\b.*\b(?:them|it|those|these|both)\b"))
         {
+            if (LastAttempt.Outcome == "rejected") return Result(PreviousRejection ?? "The last device command was blocked.", "failed", "action-receipt");
             string Names(IEnumerable<string> Ids) => string.Join(" and ", Ids.Select(Id => Cache.Snapshot().Entities.FirstOrDefault(Entity => Entity.EntityId == Id)?.Name ?? Id));
             var Action = LastAttempt.Action switch { "turn_on" => "turn on", "turn_off" => "turn off", "set_fan_speed" => "set the speed of", _ => "set the brightness of" };
             var Amount = LastAttempt.BrightnessPercent is { } Percent ? " to " + Percent + " percent" : "";
@@ -130,7 +145,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (DeviceContext is { References.Length: > 1 } && CurrentControl is null && LanguageParser.Normalize(Request.Message) is "on" or "off")
             return Result("Which devices should I change? Please name them or say both.", "ambiguous", "clarification");
-        if (CurrentControl is not null && (ControlRequest.IsReference(CurrentControl.Target)
+        if (Correction is null && CurrentControl is not null && (ControlRequest.IsReference(CurrentControl.Target)
             || ControlRequest.Parse(Request.Message) is null))
         {
             var Targets = CurrentControl.Resolve(Cache.Snapshot(), DeviceContext);
@@ -165,6 +180,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Decision.Match is not null) { await VoiceFeedback.EmitAsync("intent-match", CancellationToken); }
         if (Decision.Status is "ambiguous" or "invalid-request") { return Result(Decision.Reason, Decision.Status); }
+        if (Correction is not null && Intent?.Kind != (PreviousLevel!.Action == "set_brightness"
+            ? DirectIntentKind.SetBrightness : DirectIntentKind.SetFanSpeed))
+            return Result("Please name the device and setting you want to change.", "ambiguous", "clarification");
         if (Decision.Match is { } Registered && Actions is not null && !Actions.CanExecute(Registered.Definition.ActionId))
         {
             return Result("This integration does not have an available action executor.", "unavailable");
@@ -203,6 +221,12 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested) { throw; }
             catch (ControlNotConfirmedException Error)
             {
+                if (DeviceContext is not null && Error.Rejected)
+                {
+                    DeviceContext.LastControlRejection = Error.Response;
+                    DeviceContext.CanCorrectLevel = false;
+                    DeviceContext.LastAttempted = new(CurrentControl?.Action ?? "unknown", [], "rejected", DateTimeOffset.UtcNow);
+                }
                 return Result(Error.Response ?? "I could not confirm the command completed. Please check the device or use its full name.", "failed", "language-model");
             }
             catch (HomeAssistantConfirmationException)
@@ -247,7 +271,17 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (Snapshot.IsStale) { return Result("Home Assistant is unavailable. Please try again when it reconnects.", "unavailable"); }
         using (var Step = RunTracing.Start("Entity resolution", "Resolve the named device against the current Home Assistant cache and requested area."))
         {
-            Resolution = Resolver.Resolve(Intent, Request.Area, Snapshot);
+            if (Correction is not null)
+            {
+                var Ids = PreviousLevel!.EntityIds;
+                var Targets = Snapshot.Entities.Where(Entity => Ids.Contains(Entity.EntityId)).ToArray();
+                if (Targets.Length != Ids.Length || Targets.Length is < 1 or > 64 ||
+                    Targets.Any(Entity => Entity.IsUnavailable || (Intent.Kind == DirectIntentKind.SetBrightness
+                        ? !Entity.SupportsBrightness : !Entity.SupportsFanSpeed)))
+                    return Result("I couldn't verify all the previous devices, so I didn't change them.", "failed");
+                Resolution = new(Targets, 1, []);
+            }
+            else { Resolution = Resolver.Resolve(Intent, Request.Area, Snapshot); }
             Step.Input(new { Intent.Target, Intent.ExplicitArea, satelliteArea = Request.Area }, false);
             Step.Metadata(new { Resolution.EffectiveArea, Resolution.RequiredDomain, Resolution.Confidence });
             Step.Output(new { selected = Resolution.Entities.Select(Entity => new { Entity.EntityId, Entity.Name, Entity.AreaName }),
@@ -346,6 +380,21 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             Logger.LogWarning("Home Assistant request failed ({FailureType}).", Error.GetType().Name);
             return Result("I could not confirm the command completed. Please check the device before trying again.", "failed");
         }
+    }
+
+    private static string? LevelCorrection(string Message, ControlReceipt Receipt)
+    {
+        var Match = System.Text.RegularExpressions.Regex.Match(LanguageParser.Normalize(Message),
+            @"^(?:(?:(?:actually|no),? )?(?:(?:can|could|would) you |please )?(?:set|make|change|adjust|turn) (?<reference>it|them|those|both) (?:to|at) |(?:actually|no|i mean),? )(?<amount>\d{1,3})\s*(?:%|percent)(?: instead| please)?$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        if (!Match.Success || Match.Groups["reference"].Value == "both" && Receipt.EntityIds.Length != 2) return null;
+        var Amount = Match.Groups["amount"].Value;
+        return Receipt.Action switch
+        {
+            "set_brightness" => $"set lights to {Amount} percent",
+            "set_fan_speed" => $"set fan to {Amount} percent",
+            _ => null
+        };
     }
 
     private static string? AdjustmentClarification(string Message, IReadOnlyList<LlmMessage> History, ControlReceipt Receipt)

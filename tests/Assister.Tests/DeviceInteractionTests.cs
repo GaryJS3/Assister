@@ -420,6 +420,57 @@ public sealed class DeviceInteractionTests
         Assert.Contains(App.Model.Requests.Last().Messages, Message => Message.Role == "tool" && Message.Content!.Contains("control_not_authorized"));
     }
 
+    [Theory]
+    [InlineData("Actually, can you set it to 50%?")]
+    [InlineData("Actually, 50 percent instead.")]
+    public async Task OfficeLightsTakeFinalSpokenLevelAndImmediateGroupCorrection(string Correction)
+    {
+        await using var App = await Fixture.Create();
+        var First = await App.Send("set the office lights to 100% I mean 50% I mean 5%");
+        Assert.Equal("succeeded", First.Outcome);
+        Assert.Equal(5, Assert.Single(App.Actions.Calls).BrightnessPercent);
+        App.RecreateCoordinator();
+        var Next = await App.Send(Correction, First.ConversationId);
+        Assert.Equal("succeeded", Next.Outcome);
+        Assert.Equal(2, App.Actions.Calls.Count);
+        Assert.Equal(50, App.Actions.Calls.Last().BrightnessPercent);
+        Assert.All(App.Actions.Calls, Call => Assert.Equal(["light.office_fan", "light.office_fan_light_2"], Call.EntityIds.Order()));
+        Assert.Empty(App.Model.Requests);
+    }
+
+    [Fact]
+    public async Task SingularLightClarifiesThenBothCanBeCorrected()
+    {
+        await using var App = await Fixture.Create();
+        var First = await App.Send("Set the office light to 5%");
+        Assert.Equal("ambiguous", First.Outcome);
+        Assert.Empty(App.Actions.Calls);
+        Assert.Equal("succeeded", (await App.Send("Both.", First.ConversationId)).Outcome);
+        Assert.Equal("succeeded", (await App.Send("Actually, can you set it to 50%?", First.ConversationId)).Outcome);
+        Assert.Equal([5, 50], App.Actions.Calls.Select(Call => Call.BrightnessPercent));
+        Assert.All(App.Actions.Calls, Call => Assert.Equal(2, Call.EntityIds.Count));
+    }
+
+    [Fact]
+    public async Task InterveningQuestionPreventsGroupCorrectionAndDenialIsReported()
+    {
+        await using var App = await Fixture.Create(Semantic: true);
+        var First = await App.Send("Set the office lights to 5%");
+        App.Model.Responses.Enqueue(new("They support brightness.", [], "stop"));
+        await App.Send("What can they do?", First.ConversationId);
+        App.Model.Responses.Enqueue(new(null, [Call("search", "ha_search", """{"query":"office lights"}""")], "tool_calls"));
+        App.Model.Responses.Enqueue(new(null, [Call("control", "ha_control", """{"action":"set_brightness","brightness_pct":50,"entity_ids":["light.office_fan","light.office_fan_light_2"]}""")], "tool_calls"));
+        App.Model.Responses.Enqueue(new(null, [Call("interpret", "interpret_device_request", """{"action":"none"}""")], "tool_calls"));
+        var Failed = await App.Send("Actually, can you set it to 50%?", First.ConversationId);
+        Assert.Equal("failed", Failed.Outcome);
+        Assert.Contains("blocked", Failed.Response);
+        App.RecreateCoordinator();
+        var Why = await App.Send("Why was it not authorized?", First.ConversationId);
+        Assert.Equal("action-receipt", Why.HandledBy);
+        Assert.Equal(Failed.Response, Why.Response);
+        Assert.Single(App.Actions.Calls);
+    }
+
     [Fact]
     public async Task GarbledOfficeCorrectionAsksAndExplainsWithoutChangingBrightness()
     {

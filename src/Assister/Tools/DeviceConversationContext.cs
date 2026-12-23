@@ -22,6 +22,8 @@ public sealed class DeviceConversationContext
     public bool AwaitingAction { get; set; }
     public bool AwaitingStateQuery { get; set; }
     public ControlReceipt? LastCompleted { get; set; }
+    public bool CanCorrectLevel { get; set; }
+    public string? LastControlRejection { get; set; }
     public ControlAttempt? LastAttempted { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public void Confirm(string Action, IEnumerable<HomeAssistantEntity> Entities, int? Brightness, int? Speed)
@@ -30,6 +32,7 @@ public sealed class DeviceConversationContext
             Entity.SupportsBrightness, Entity.SupportsFanSpeed)).ToArray();
         LastCompleted = new(Action, Devices.Select(Device => Device.EntityId).ToArray(), DateTimeOffset.UtcNow, Brightness, Speed)
             { Devices = Devices };
+        CanCorrectLevel = Action is "set_brightness" or "set_fan_speed";
     }
 
     // A failed or partially confirmed newer attempt must not suggest an older target.

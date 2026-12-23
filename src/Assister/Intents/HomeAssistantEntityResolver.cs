@@ -29,7 +29,7 @@ public sealed class HomeAssistantEntityResolver : IEntityResolver
             var Parts = Assister.Tools.ControlRequest.NormalizeTargetList(Target).Split(" and ", StringSplitOptions.None);
             if (Parts.Length > 8 || Parts.Any(string.IsNullOrWhiteSpace)) { return new([], 0, []); }
             if (Parts.Any(Part => System.Text.RegularExpressions.Regex.IsMatch(Part, @"\b(?:on|off)\b"))) { return new([], 0, []); }
-            var Resolved = Parts.Select(Part => ResolveSingle(Intent with { Target = LanguageParser.Noun(Part) }, SatelliteArea, Snapshot)).ToArray();
+            var Resolved = Parts.Select(Part => ResolveSingle(Intent with { Target = LanguageParser.Noun(Part) }, SatelliteArea, Snapshot, NamedList: true)).ToArray();
             if (Resolved.Any(Result => Result.Entities.Count == 0))
                 return new([], 0, Resolved.Where(Result => Result.Entities.Count == 0).SelectMany(Result => Result.Alternatives)
                     .DistinctBy(Entity => Entity.EntityId).Take(5).ToArray(), Intent.ExplicitArea, Intent.TargetDomain);
@@ -40,7 +40,7 @@ public sealed class HomeAssistantEntityResolver : IEntityResolver
         return ResolveSingle(Intent, SatelliteArea, Snapshot);
     }
 
-    private EntityResolutionResult ResolveSingle(IntentMatch Intent, string? SatelliteArea, HomeAssistantSnapshot Snapshot)
+    private EntityResolutionResult ResolveSingle(IntentMatch Intent, string? SatelliteArea, HomeAssistantSnapshot Snapshot, bool NamedList = false)
     {
         var Target = LanguageParser.Noun(Intent.Target);
         Target = LanguageParser.WithoutGroupQuantifier(Target);
@@ -53,6 +53,19 @@ public sealed class HomeAssistantEntityResolver : IEntityResolver
         EntityResolutionResult Unique(HomeAssistantEntity[] Entities, double Confidence) => Entities.Length == 1
             ? Result(Entities, Confidence, []) : Result([], 0, Entities.Take(5).ToArray());
         var Plural = Target is "lights" or "switches" or "fans" || Target.EndsWith(" lights", StringComparison.Ordinal) || Target.EndsWith(" switches", StringComparison.Ordinal) || Target.EndsWith(" fans", StringComparison.Ordinal);
+
+        // Resolve room + light(s) before a coincidentally identical device name.
+        if (Area is null && Domain is null or "light"
+            && (Target.EndsWith(" lights", StringComparison.Ordinal) || !NamedList && Target.EndsWith(" light", StringComparison.Ordinal))
+            && Intent.Kind is DirectIntentKind.TurnOn or DirectIntentKind.TurnOff or DirectIntentKind.SetBrightness)
+        {
+            var Room = Target[..Target.LastIndexOf(' ')];
+            if (InArea(Candidates.Where(Entity => Entity.Domain == "light"), Room).Length > 0)
+            {
+                Area = Room;
+                Target = Plural ? "lights" : "light";
+            }
+        }
 
         if (Area is null)
         {
