@@ -10,6 +10,26 @@ public static class StreamingWave
     public static async IAsyncEnumerable<ReadOnlyMemory<byte>> Encode48kAsync(IAsyncEnumerable<AudioChunk> Chunks,
         [EnumeratorCancellation] CancellationToken Token)
     {
+        var First = true;
+        await foreach (var Block in Pcm48kAsync(Chunks, Token))
+        {
+            if (First)
+            {
+                First = false;
+                using var Header = new MemoryStream();
+                using var Writer = new BinaryWriter(Header);
+                Writer.Write("RIFF"u8); Writer.Write(uint.MaxValue); Writer.Write("WAVEfmt "u8); Writer.Write(16);
+                Writer.Write((short)1); Writer.Write((short)1); Writer.Write(48000); Writer.Write(96000);
+                Writer.Write((short)2); Writer.Write((short)16); Writer.Write("data"u8); Writer.Write(uint.MaxValue);
+                yield return Header.ToArray();
+            }
+            yield return Block;
+        }
+    }
+
+    public static async IAsyncEnumerable<ReadOnlyMemory<byte>> Pcm48kAsync(IAsyncEnumerable<AudioChunk> Chunks,
+        [EnumeratorCancellation] CancellationToken Token)
+    {
         AudioChunk? Format = null;
         long InputBytes = 0, Frames = 0, OutputIndex = 0;
         double Previous = 0;
@@ -22,15 +42,6 @@ public static class StreamingWave
                 || Chunk.Pcm.Length % (2 * Chunk.Channels) != 0 || InputBytes > 4 * 1024 * 1024)
                 throw new InvalidDataException("Invalid streaming PCM format or size.");
             if (Chunk.Pcm.IsEmpty) continue;
-            if (Frames == 0)
-            {
-                using var Header = new MemoryStream();
-                using var Writer = new BinaryWriter(Header);
-                Writer.Write("RIFF"u8); Writer.Write(uint.MaxValue); Writer.Write("WAVEfmt "u8); Writer.Write(16);
-                Writer.Write((short)1); Writer.Write((short)1); Writer.Write(48000); Writer.Write(96000);
-                Writer.Write((short)2); Writer.Write((short)16); Writer.Write("data"u8); Writer.Write(uint.MaxValue);
-                yield return Header.ToArray();
-            }
             // Bound each HTTP write even if a provider returns a large chunk.
             using var Output = new MemoryStream(8192);
             for (var Offset = 0; Offset < Chunk.Pcm.Length; Offset += Chunk.Channels * 2)

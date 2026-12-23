@@ -47,6 +47,7 @@ App.MapGet("/api/voice/stream/{id:guid}.wav", async (Guid Id, VoiceAudioStore Au
 App.UseStaticFiles();
 App.MapStaticAssets();
 App.UseWebSockets();
+App.MapNativeEchoProbe();
 App.Use(async (Context, Next) =>
 {
     var Request = Context.Request;
@@ -63,6 +64,7 @@ App.MapRichClients();
 App.MapDashboard();
 Assister.Modules.Reminders.ReminderEndpoints.MapReminders(App);
 App.MapSatellites();
+App.MapPipelineSettings();
 App.MapGet("/api/voice/tones", () => Assister.Voice.ToneCatalog.Names);
 App.MapGet("/api/voice/tones/{name}.wav", async (string Name, Assister.Voice.ToneCatalog Tones, CancellationToken Token) =>
 {
@@ -123,16 +125,41 @@ App.MapGet("/api/status", async (AssisterDbContext Database, HomeAssistantClient
         ImplementationMilestone = 6
     });
 });
-App.MapPost("/api/test/message", async (UserRequest Request, IRequestCoordinator Coordinator, RunStore Store, CancellationToken CancellationToken) =>
+App.MapPost("/api/test/message", async (UserRequest Request, IRequestCoordinator Coordinator, RunStore Store,
+    VoicePipelinePolicy Policy, CancellationToken CancellationToken) =>
 {
-    using var Run = RunTracing.BeginRun(Store, "debug", Request.SatelliteId, Request.Area, Conversation: Request.ConversationId, Text: Request.Message);
-    using (var Input = RunTracing.Start("Input", "Text input", "Process debug text through the same conversation and request coordinators as voice."))
+    var Voice = Request.VoiceTrace;
+    using var Run = RunTracing.BeginRun(Store, Voice is null ? "debug" : "voice", Request.SatelliteId, Request.Area,
+        Voice?.SessionId, Request.ConversationId, Request.Message);
+    if (Voice is not null)
+    {
+        using (var Recognition = RunTracing.Start("SpeechToText", "Live transcript import",
+            $"The live host reported {Voice.RecognitionMilliseconds} ms for the primary transcription."))
+        {
+            Recognition.Metadata(new { Voice.Session, Voice.Reply, Voice.Language, Voice.RecognitionMilliseconds });
+            Recognition.Output(new { text = Voice.Transcript });
+            Recognition.Complete();
+        }
+        using (var Routing = RunTracing.Start("VoiceRouting", "Live voice routing",
+            "Compare stop verification, wake phrase removal and follow-up expansion with the text sent to the controller."))
+        {
+            Routing.Input(new { Voice.Transcript, Voice.VerifiedText });
+            Routing.Output(new { Voice.RoutedText, controllerText = Request.Message });
+            Routing.Metadata(new { Voice.Decision, verificationChanged = Voice.Transcript != Voice.VerifiedText,
+                routingChanged = Voice.VerifiedText != Voice.RoutedText, coordinatorChanged = Voice.RoutedText != Request.Message });
+            Routing.Complete();
+        }
+        Request = Request with { VoiceTrace = null };
+    }
+    using (var Input = RunTracing.Start("Input", "Text input", "Text received by the controller before conversation and intent processing."))
     {
         Input.Metadata(new { Request.SatelliteId, Request.Area, Request.ConversationId });
         Input.Output(new { text = Request.Message });
         Input.Complete();
     }
+    var Windows = Voice is null ? null : await Policy.WindowsAsync(Request.SatelliteId, CancellationToken);
     var Result = await Coordinator.ProcessAsync(Request, CancellationToken);
+    if (Windows is not null) Result = Result with { FollowUp = Windows };
     RunTracing.Response(Result.Response, Result.SpokenResponse ?? VoiceFormatter.Format(Result.Response), Result.Outcome, Result.HandledBy, Result.ConversationId);
     Run.Complete(Result.Outcome);
     return Result.Outcome == "invalid-request" ? Results.BadRequest(Result) : Results.Ok(Result);

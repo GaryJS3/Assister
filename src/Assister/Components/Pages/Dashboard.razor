@@ -53,6 +53,57 @@
             else{
                 <div class="row"><h2>Run details</h2><span class="status-pill">@selectedRun.Text("outcome")</span></div>
                 <p>@selectedRun.Text("userText")</p>
+                var stages = selectedRun.Prop("steps").Items().ToArray();
+                var routing = stages.FirstOrDefault(s => s.Text("kind") == "VoiceRouting");
+                var context = stages.FirstOrDefault(s => s.Text("kind") == "ConversationContext").Prop("metadata");
+                @if (routing.ValueKind == JsonValueKind.Object)
+                {
+                    var recognition = stages.FirstOrDefault(s => s.Text("kind") == "SpeechToText");
+                    var changes = routing.Prop("metadata");
+                    <section class="panel" aria-label="Live voice input">
+                        <h3>Live voice input</h3>
+                        @if (changes.Text("decision") is { Length: > 0 } reason)
+                        {
+                            <p><strong>Accepted</strong> @reason.Replace('-', ' ')</p>
+                        }
+                        <p>Speech recognition took @recognition.Prop("metadata").Text("recognitionMilliseconds") ms before the controller timeline.</p>
+                        <p><strong>Transcript</strong> @recognition.Prop("output").Text("text", "Payload unavailable")</p>
+                        @if (changes.Flag("verificationChanged"))
+                        {
+                            <p><strong>After stop verification</strong> @routing.Prop("input").Text("verifiedText", "Payload unavailable")</p>
+                        }
+                        @if (changes.Flag("routingChanged"))
+                        {
+                            <p><strong>After voice routing</strong> @routing.Prop("output").Text("routedText", "Payload unavailable")</p>
+                        }
+                        @if (changes.Flag("coordinatorChanged"))
+                        {
+                            <p><strong>After coordinator rewrite</strong> @routing.Prop("output").Text("controllerText", "Payload unavailable")</p>
+                        }
+                        @if (selectedRun.Prop("listening").Items().Any())
+                        {
+                            <h4>Follow-up listening</h4>
+                            @foreach (var item in selectedRun.Prop("listening").Items())
+                            {
+                                var label = item.Text("reason") switch
+                                {
+                                    "unrelated" => "Ignored unrelated speech",
+                                    "noise-acknowledgment-or-overlap" => "Ignored noise, acknowledgment or overlapping speech",
+                                    "playback-echo" => "Ignored playback echo",
+                                    "repeated-wake" => "Fresh wake",
+                                    "session-control" => "Session control",
+                                    var category => category + " window"
+                                };
+                                <div>@label · @RunTimings.Duration(item.Number("elapsedMs")) after wake · @RunTimings.Duration(item.Number("remainingMs")) left</div>
+                            }
+                        }
+                    </section>
+                }
+                @if (Guid.TryParse(context.Text("previousRunId"), out var previous))
+                {
+                    <p><button @onclick="() => SelectRun(previous.ToString())">Previous turn</button>
+                        @context.Text("historyTurns") prior turns in context · @(context.Flag("hasRecentControl") ? "Confirmed device action available" : "No recent confirmed action")</p>
+                }
                 <RunTimeline Run="@selectedRun" />
                 <div class="grid run-facts">
                     @foreach(var field in new[]{("Source",selectedRun.Text("source")),("Handled by",selectedRun.Text("handledBy")),("Duration",selectedRun.Number("durationMilliseconds").ToString("F0")+" ms"),("Satellite",selectedRun.Text("satelliteId")),("Run ID",selectedRun.Text("runId"))}){
@@ -143,7 +194,7 @@
     async Task LoadSelected()
     {
         if(selectedId is not { Length:>0 } id || (selectedRun.Text("runId")==id && selectedRun.Text("finishedAt").Length>0
-            && runs.Any(r=>r.Text("runId")==id)))return;
+            && runs.Any(r=>r.Text("runId")==id && r.Prop("listening").ValueKind==selectedRun.Prop("listening").ValueKind)))return;
         var version=++selectionVersion;
         try
         {

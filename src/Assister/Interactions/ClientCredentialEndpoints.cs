@@ -111,22 +111,27 @@ public sealed class ClientCredentialStore
 
 public static class ClientCredentialEndpoints
 {
+    internal static IResult? CheckDeviceAdmin(HttpContext Http, IConfiguration Configuration)
+    {
+        var AdminPath = Path.Combine(Path.GetFullPath(Configuration["Assister:DataPath"] ?? "data"), "client-management-admin-token.txt");
+        Http.Response.Headers.CacheControl = "no-store";
+        if (!BrowserRequestOrigin.IsAllowed(Http.Request)) return Results.StatusCode(403);
+        var Expected = Configuration["ClientManagement:AdminToken"]
+            ?? (File.Exists(AdminPath) ? File.ReadAllText(AdminPath).Trim() : null);
+        var Header = Http.Request.Headers.Authorization.ToString();
+        var Token = Header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? Header[7..] : "";
+        if (string.IsNullOrEmpty(Expected) || !CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(Expected)), SHA256.HashData(Encoding.UTF8.GetBytes(Token)))) return Results.Unauthorized();
+        return null;
+    }
+
     public static void MapClientCredentials(this WebApplication App, ConfigurationManager Configuration)
     {
         var Store = new ClientCredentialStore(Configuration);
-        var AdminPath = Path.Combine(Path.GetFullPath(Configuration["Assister:DataPath"] ?? "data"), "client-management-admin-token.txt");
         var Group = App.MapGroup("/api/devices/credentials");
         Group.AddEndpointFilter(async (Context, Next) =>
         {
-            var Http = Context.HttpContext;
-            Http.Response.Headers.CacheControl = "no-store";
-            if (!BrowserRequestOrigin.IsAllowed(Http.Request)) return Results.StatusCode(403);
-            var Expected = Configuration["ClientManagement:AdminToken"]
-                ?? (File.Exists(AdminPath) ? File.ReadAllText(AdminPath).Trim() : null);
-            var Header = Http.Request.Headers.Authorization.ToString();
-            var Token = Header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? Header[7..] : "";
-            if (string.IsNullOrEmpty(Expected) || !CryptographicOperations.FixedTimeEquals(
-                SHA256.HashData(Encoding.UTF8.GetBytes(Expected)), SHA256.HashData(Encoding.UTF8.GetBytes(Token)))) return Results.Unauthorized();
+            if (CheckDeviceAdmin(Context.HttpContext, Configuration) is { } Denied) return Denied;
             try { return await Next(Context); }
             catch (ArgumentException Error) { return Results.BadRequest(new { Error = Error.Message }); }
             catch (InvalidOperationException Error) { return Results.Conflict(new { Error = Error.Message }); }

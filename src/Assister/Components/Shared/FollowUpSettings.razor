@@ -1,0 +1,65 @@
+@using Assister.Contracts
+@inject BrowserApi Api
+
+<section class="card">
+    <h2>Follow-up listening</h2>
+    <p class="subtle">For the live Echo assistant only. Each window starts when playback finishes.
+        Unrelated speech leaves the deadline unchanged. Say “Stop” to close or “Hey Jarvis” to start fresh.</p>
+    @if (ready)
+    {
+        <fieldset disabled="@busy">
+            <legend>Listening time in seconds (1–30)</legend>
+            <div class="form-grid">
+                <label>Device command<input type="number" min="1" max="30" @bind="command" /></label>
+                <label>Quick fact<input type="number" min="1" max="30" @bind="fact" /></label>
+                <label>General question<input type="number" min="1" max="30" @bind="general" /></label>
+                <label>Clarification<input type="number" min="1" max="30" @bind="clarification" /></label>
+                <label>Ongoing conversation<input type="number" min="1" max="30" @bind="conversation" /></label>
+            </div>
+            <div class="row">
+                <label>Device admin token<input type="password" autocomplete="off" @bind="token" /></label>
+                <button @onclick="() => Set(new())">Use defaults</button>
+                <button @onclick="Save">Save listening times</button>
+            </div>
+        </fieldset>
+    }
+    <Notice Message="@message" Error="@error" />
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string SatelliteId { get; set; } = "";
+    string Path => "/api/settings/voice-pipeline/follow-up?satelliteId=" + Uri.EscapeDataString(SatelliteId);
+    int command, fact, general, clarification, conversation;
+    bool busy, ready, error;
+    string token = "", message = "";
+
+    void Set(FollowUpWindows windows) =>
+        (command, fact, general, clarification, conversation) = windows;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            Set((await Api.Get(Path)).Deserialize<FollowUpWindows>(JsonSerializerOptions.Web)!);
+            ready = true;
+        }
+        catch (Exception ex) { error = true; message = ex.Message; }
+        StateHasChanged();
+    }
+
+    async Task Save()
+    {
+        var windows = new FollowUpWindows(command, fact, general, clarification, conversation);
+        if (!windows.Valid()) { error = true; message = "Enter 1 to 30 seconds in each field."; return; }
+        busy = true;
+        try
+        {
+            await Api.Put(Path, windows, token);
+            error = false;
+            message = "Listening times saved. They apply from the next live request.";
+        }
+        catch (Exception ex) { error = true; message = ex.Message; }
+        finally { token = ""; busy = false; }
+    }
+}

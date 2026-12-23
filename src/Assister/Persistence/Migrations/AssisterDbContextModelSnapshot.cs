@@ -9,6 +9,25 @@ public sealed class AssisterDbContextModelSnapshot : ModelSnapshot
     protected override void BuildModel(ModelBuilder ModelBuilder)
     {
         ModelBuilder.HasAnnotation("ProductVersion", "10.0.10");
+        ModelBuilder.Entity<Assister.Voice.FollowUpPreference>(Entity =>
+        {
+            Entity.Property(Row => Row.Id).HasColumnType("TEXT");
+            Entity.Property(Row => Row.WindowsJson).IsRequired().HasColumnType("TEXT");
+            Entity.HasKey(Row => Row.Id);
+            Entity.HasOne<Assister.Satellites.Satellite>().WithMany().HasForeignKey(Row => Row.Id).OnDelete(DeleteBehavior.Cascade);
+            Entity.ToTable("FollowUpPreferences");
+        });
+        ModelBuilder.Entity<Assister.Voice.PipelinePreference>(Entity =>
+        {
+            Entity.Property(Row => Row.Id).HasColumnType("TEXT");
+            Entity.Property(Row => Row.SatelliteId).HasColumnType("TEXT");
+            Entity.Property(Row => Row.Mode).IsRequired().HasColumnType("TEXT");
+            Entity.Property(Row => Row.ForceTurnBased).HasColumnType("INTEGER");
+            Entity.HasKey(Row => Row.Id);
+            Entity.HasIndex(Row => Row.SatelliteId);
+            Entity.HasOne<Assister.Satellites.Satellite>().WithMany().HasForeignKey(Row => Row.SatelliteId).OnDelete(DeleteBehavior.Cascade);
+            Entity.ToTable("PipelinePreferences");
+        });
         ModelBuilder.Entity<Assister.Intents.IntentDefinitionRow>(Entity =>
         {
             Entity.Property(Row => Row.Id).HasColumnType("TEXT");

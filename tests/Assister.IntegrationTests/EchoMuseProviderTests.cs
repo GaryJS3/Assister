@@ -1,4 +1,5 @@
 using System.Net.WebSockets;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading.Channels;
 using Assister.Contracts;
@@ -112,6 +113,16 @@ public sealed class EchoMuseProviderTests
             Assert.Equal(48000, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(Wave.AsSpan(24)));
             if (Tones) { Assert.True(Wave.Length > 9644, "Goodbye must be included in the response audio before the controller closes its turn."); }
             await Send(Socket, new { type = "play_started", deviceId = Device, sessionId = "shared-session-id" });
+            if (Index == 1 && Shadow)
+            {
+                using var Change = new HttpRequestMessage(HttpMethod.Put, "/api/settings/voice-pipeline")
+                {
+                    Content = JsonContent.Create(new { mode = "RealTime", forceTurnBased = false })
+                };
+                Change.Headers.Authorization = new("Bearer", "test-device-admin");
+                (await Http.SendAsync(Change, Timeout.Token)).EnsureSuccessStatusCode();
+                Assert.DoesNotContain(Manager.Events("echomuse-second"), Item => Item.Type == "Voice pipeline");
+            }
             await Send(Socket, new { type = "play_finished", deviceId = Device, sessionId = "shared-session-id" });
             await Send(Socket, new { type = "turn_finished", deviceId = Device, sessionId = "shared-session-id", outcome = "ok" });
         }
@@ -131,6 +142,7 @@ public sealed class EchoMuseProviderTests
         await Send(Socket, new { type = "turn_finished", deviceId = "second", sessionId = "immediate-continuation", outcome = "ok" });
         while (Manager.ActiveSessionCount != 0) await Task.Delay(10, Timeout.Token);
         Assert.Equal(VoiceOwnership.OwnedByAssister, Manager.State("echomuse-first").VoiceOwnership);
+        if (Shadow) Assert.Single(Manager.Events("echomuse-second"), Item => Item.Type == "Voice pipeline");
         var Store = Factory.Services.GetRequiredService<RunStore>();
         JsonElement Activation(string Device, string Session) => Store.Snapshot()
             .Where(Run => Run.SatelliteId == "echomuse-" + Device)
@@ -229,6 +241,7 @@ public sealed class EchoMuseProviderTests
             {
                 ["Assister:DataPath"] = Path.Combine(Path.GetTempPath(), "assister-tests", Guid.NewGuid().ToString()),
                 ["EchoMuse:Enabled"] = "true", ["EchoMuse:ControllerUrl"] = Base,
+                ["ClientManagement:AdminToken"] = "test-device-admin",
                 ["Voice:Tones:Enabled"] = Tones.ToString(), ["EchoMuse:StreamingPlaybackEnabled"] = Streaming.ToString(),
                 ["Voice:Endpointing:Enabled"] = Shadow.ToString(), ["Voice:Endpointing:Shadow"] = "true",
                 ["EchoMuse:Username"] = "test-admin", ["EchoMuse:Password"] = "test-password", ["Assister:PublicUrl"] = "http://localhost"

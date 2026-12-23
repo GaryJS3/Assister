@@ -1,0 +1,12 @@
+UtcDate,Session,Wire,Stimulus,FixtureDb,Frames,Before,During,After,MaxArrivalGapMs,ActuallyRecognized,TomorrowRecognized,CancelReceiptMs,ReplacementSamples,ReplacementGaps
+2026-12-22,1204332239,v3,paused,-4,98,28,48,22,204,false,false,,,
+2026-12-22,960084996,v3,continuous,-4,98,28,48,22,214,false,true,,,
+2026-12-22,1893541768,v3,echo-only,-4,98,28,46,24,176,false,false,,,
+2026-12-22,54686854,v3,continuous,-16,100,30,46,24,179,true,true,,,
+2026-12-22,491423605,v3,paused,-16,99,29,44,26,187,true,true,,,
+2026-12-22,1619752885,v3,continuous,-16,99,29,46,24,206,true,true,,,
+2026-12-22,255858882,tagged,echo-only,-16,100,30,48,22,199,false,false,14,72000,0
+2026-12-22,1572566143,tagged,continuous,-16,98,28,48,22,189,true,true,16,72000,0
+2026-12-22,200632210,tagged,echo-only,-16,99,29,46,24,199,false,false,17,72000,0
+2026-12-22,1538450016,tagged,echo-only,-16,98,28,46,24,217,false,false,10,72000,0
+2026-12-22,1357076835,tagged,echo-only,-16,98,28,48,22,193,false,false,12,72000,0

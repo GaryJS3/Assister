@@ -1,0 +1,145 @@
+voice,phrase,level,filter,matches,duck,utterances,recognized,firstPass,retry,retryMs,pass,p95FrameMs
+en_US-amy-medium,,0.35,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.036
+en_US-amy-medium,,0.35,True,48,False,0,,True,,0.0,True,3.334
+en_US-amy-medium,,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.037
+en_US-amy-medium,,0.85,True,48,False,0,,True,,0.0,True,4.102
+en_US-amy-medium,Stop,0,False,0,True,1,stop,True,,0.0,True,0.026
+en_US-amy-medium,Stop,0.35,False,0,True,1,todays forecast is most sunny with light winds this afternoon,False,,0.0,False,0.032
+en_US-amy-medium,Stop,0.35,True,46,True,1,stop,True,,0.0,True,4.580
+en_US-amy-medium,Stop,0.85,False,0,True,1,todays forecast is most sunny with light winds this afternoon,False,,0.0,False,0.031
+en_US-amy-medium,Stop,0.85,True,48,True,1,stop,True,,0.0,True,4.765
+en_US-amy-medium,Please stop,0,False,0,True,1,please stop,True,,0.0,True,0.027
+en_US-amy-medium,Please stop,0.35,False,0,True,1,todays forecast is mostly sun stop light winds this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,Please stop,0.35,True,42,True,1,please stop,True,,0.0,True,2.888
+en_US-amy-medium,Please stop,0.85,False,0,True,1,todays forecast is mostly sun stop with light winds this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,Please stop,0.85,True,46,True,1,please stop,True,,0.0,True,2.917
+en_US-amy-medium,Stop talking,0,False,0,True,1,stop talking,True,,0.0,True,0.003
+en_US-amy-medium,Stop talking,0.35,False,0,True,1,todays forecast is most fun talking light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Stop talking,0.35,True,47,True,1,stop talking,True,,0.0,True,3.711
+en_US-amy-medium,Stop talking,0.85,False,0,True,1,todays forecast is mostly sun talking light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Stop talking,0.85,True,48,True,1,stop talking,True,,0.0,True,3.192
+en_US-amy-medium,Cancel that,0,False,0,True,1,cancel that,True,,0.0,True,0.004
+en_US-amy-medium,Cancel that,0.35,False,0,True,1,todays forecast is most canceled that light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Cancel that,0.35,True,42,True,1,cancel that,True,,0.0,True,2.585
+en_US-amy-medium,Cancel that,0.85,False,0,True,1,todays forecast is most canceled with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Cancel that,0.85,True,48,True,1,cancel that,True,,0.0,True,2.741
+en_US-amy-medium,Actually tomorrow,0,False,0,True,1,actually tomorrow,True,,0.0,True,0.002
+en_US-amy-medium,Actually tomorrow,0.35,False,0,True,1,todays forecast is mostly tomorrow it winds this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,Actually tomorrow,0.35,True,44,True,1,actually tomorrow,True,,0.0,True,2.836
+en_US-amy-medium,Actually tomorrow,0.85,False,0,True,1,todays forecast is mostly sunny tomorrow light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Actually tomorrow,0.85,True,47,True,1,actually tomorrow,True,,0.0,True,3.244
+en_US-amy-medium,Stop the tea timer,0,False,0,True,1,stop the tea timber,False,stop the tea timmer,990.1,False,0.002
+en_US-amy-medium,Stop the tea timer,0.35,False,0,True,1,todays forecast is most stop the tea timber its time to clean the water,False,,0.0,False,0.003
+en_US-amy-medium,Stop the tea timer,0.35,True,42,True,1,stop the t timmer,False,stop the tea timer,975.4,True,3.502
+en_US-amy-medium,Stop the tea timer,0.85,False,0,True,1,todays forecast is most sunny with,False,,0.0,False,0.002
+en_US-amy-medium,Stop the tea timer,0.85,True,47,True,1,stop the tea timber,False,stop the tea timmer,1010.1,False,2.687
+en_US-amy-medium,Mm hmm,0,False,0,True,1,mmm,True,m m ham,957.3,True,0.002
+en_US-amy-medium,Mm hmm,0.35,False,0,True,1,todays forecast is mostly with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Mm hmm,0.35,True,42,True,1,and man man,True,,0.0,True,3.190
+en_US-amy-medium,Mm hmm,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Mm hmm,0.85,True,44,True,1,and then um,True,,0.0,True,2.705
+en_US-amy-medium,Shop,0,False,0,True,1,shop,True,shop,917.2,True,0.003
+en_US-amy-medium,Shop,0.35,False,0,True,1,todays forecast is most sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Shop,0.35,True,46,True,1,shut,True,shop,925.9,True,3.929
+en_US-amy-medium,Shop,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Shop,0.85,True,48,True,1,shut up,True,,0.0,True,2.623
+en_US-amy-medium,Top,0,False,0,True,1,top,True,top,902.6,True,0.004
+en_US-amy-medium,Top,0.35,False,0,True,1,todays forecast is motani with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Top,0.35,True,46,True,1,top,True,top,894.4,True,4.371
+en_US-amy-medium,Top,0.85,False,0,True,1,todays forecast is most sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Top,0.85,True,48,True,1,top,True,top,898.9,True,6.151
+en_US-amy-medium,Stock,0,False,0,True,1,stock,True,stock,891.1,True,0.003
+en_US-amy-medium,Stock,0.35,False,0,True,1,todays forecast is most sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Stock,0.35,True,46,True,1,suck,True,suck,943.5,True,4.481
+en_US-amy-medium,Stock,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,Stock,0.85,True,48,True,1,stock,True,stark,914.2,True,4.589
+en_US-amy-medium,So,0,False,0,True,1,cest,True,[timeout],2006.1,True,0.002
+en_US-amy-medium,So,0.35,False,0,True,1,todays forecast is most sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,So,0.35,True,45,True,1,there,True,[timeout],2004.4,True,4.266
+en_US-amy-medium,So,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,So,0.85,True,48,True,1,sir,True,sir,1235.4,True,4.828
+en_US-amy-medium,Start,0,False,0,True,1,start,True,start,935.3,True,0.003
+en_US-amy-medium,Start,0.35,False,0,True,1,todays forecast is most starting with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Start,0.35,True,46,True,1,start,True,start,924.4,True,4.850
+en_US-amy-medium,Start,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,Start,0.85,True,48,True,1,start,True,start,920.8,True,4.864
+en_US-amy-medium,Don't stop,0,False,0,True,1,didnt stop,True,,0.0,True,0.002
+en_US-amy-medium,Don't stop,0.35,False,0,True,1,todays forecast is most important then stop with light winds this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Don't stop,0.35,True,42,True,1,didnt stop,True,,0.0,True,4.551
+en_US-amy-medium,Don't stop,0.85,False,0,True,1,todays forecast is mostly sun stop with light winds this afternoon,False,,0.0,False,0.004
+en_US-amy-medium,Don't stop,0.85,True,46,True,1,didnt stop,True,,0.0,True,4.432
+en_US-amy-medium,Stop the kitchen fan,0,False,0,True,1,stop the kitchen fan,True,,0.0,True,0.003
+en_US-amy-medium,Stop the kitchen fan,0.35,False,0,True,1,todays forecast is most sunny the kitchen fan wins this afternoon,False,,0.0,False,0.003
+en_US-amy-medium,Stop the kitchen fan,0.35,True,45,True,1,stop the kitchen fan,True,,0.0,True,4.918
+en_US-amy-medium,Stop the kitchen fan,0.85,False,0,True,1,todays forecast is most sunny kitchen plan wins this afternoon,False,,0.0,False,0.002
+en_US-amy-medium,Stop the kitchen fan,0.85,True,48,True,1,stop the kitchen fan,True,,0.0,True,4.177
+en_US-ryan-medium,Stop,0,False,0,True,1,so,False,stop,920.9,True,0.002
+en_US-ryan-medium,Stop,0.35,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Stop,0.35,True,47,True,1,stop,True,,0.0,True,3.870
+en_US-ryan-medium,Stop,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Stop,0.85,True,48,True,1,stop,True,,0.0,True,3.993
+en_US-ryan-medium,Please stop,0,False,0,True,1,please stop,True,,0.0,True,0.003
+en_US-ryan-medium,Please stop,0.35,False,0,True,1,todays forecast is a big sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Please stop,0.35,True,44,True,1,please stop,True,,0.0,True,4.003
+en_US-ryan-medium,Please stop,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Please stop,0.85,True,48,True,1,please stop,True,,0.0,True,3.953
+en_US-ryan-medium,Stop talking,0,False,0,True,1,stop talking,True,,0.0,True,0.003
+en_US-ryan-medium,Stop talking,0.35,False,0,True,1,todays forecast is lovely sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-ryan-medium,Stop talking,0.35,True,46,True,1,stop talking,True,,0.0,True,4.425
+en_US-ryan-medium,Stop talking,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Stop talking,0.85,True,48,True,1,stop talking,True,,0.0,True,3.943
+en_US-ryan-medium,Cancel that,0,False,0,True,1,cancel that,True,,0.0,True,0.002
+en_US-ryan-medium,Cancel that,0.35,False,0,True,1,todays forecast is a sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Cancel that,0.35,True,42,True,1,cancel that,True,,0.0,True,4.490
+en_US-ryan-medium,Cancel that,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Cancel that,0.85,True,48,True,1,cancel that,True,,0.0,True,4.484
+en_US-ryan-medium,Actually tomorrow,0,False,0,True,1,actually tomorrow,True,,0.0,True,0.002
+en_US-ryan-medium,Actually tomorrow,0.35,False,0,True,1,todays forecast is actually tomorrow with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Actually tomorrow,0.35,True,41,True,1,actually tomorrow,True,,0.0,True,4.556
+en_US-ryan-medium,Actually tomorrow,0.85,False,0,True,1,todays forecast is also sun with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Actually tomorrow,0.85,True,48,True,1,actually tomorrow,True,,0.0,True,3.655
+en_US-ryan-medium,Stop the tea timer,0,False,0,True,1,stop the t timer,True,,0.0,True,0.002
+en_US-ryan-medium,Stop the tea timer,0.35,False,0,True,1,todays forecast is mostly time the tea timer light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Stop the tea timer,0.35,True,43,True,1,stop the tea timer,True,,0.0,True,4.624
+en_US-ryan-medium,Stop the tea timer,0.85,False,0,True,1,todays forecast is mostly sun timers light winds this afternoon,False,,0.0,False,0.003
+en_US-ryan-medium,Stop the tea timer,0.85,True,46,True,1,stop the tea timer,True,,0.0,True,4.634
+en_US-ryan-medium,Mm hmm,0,False,0,True,1,hello,True,im home,950.9,True,0.003
+en_US-ryan-medium,Mm hmm,0.35,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Mm hmm,0.35,True,44,True,1,that was funny,True,,0.0,True,3.480
+en_US-ryan-medium,Mm hmm,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Mm hmm,0.85,True,48,True,1,i dont know,True,,0.0,True,4.671
+en_US-ryan-medium,Shop,0,False,0,True,1,shug,True,ciao,942.8,True,0.002
+en_US-ryan-medium,Shop,0.35,False,0,True,1,todays forecast is just sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Shop,0.35,True,48,True,1,shut,True,shark,918.8,True,3.478
+en_US-ryan-medium,Shop,0.85,False,0,True,1,todays forecast is just sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Shop,0.85,True,48,True,1,shut it shut it,True,,0.0,True,4.260
+en_US-ryan-medium,Top,0,False,0,True,1,tough,True,tough,905.4,True,0.002
+en_US-ryan-medium,Top,0.35,False,0,True,1,todays forecast is obviously sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Top,0.35,True,48,True,1,tough,True,tough,894.1,True,4.035
+en_US-ryan-medium,Top,0.85,False,0,True,1,todays forecast is also sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-ryan-medium,Top,0.85,True,48,True,1,tough,True,tough,908.2,True,3.715
+en_US-ryan-medium,Stock,0,False,0,True,1,stuck,True,stuck,891.6,True,0.002
+en_US-ryan-medium,Stock,0.35,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-ryan-medium,Stock,0.35,True,48,True,1,stuck,True,stuck,937.1,True,2.714
+en_US-ryan-medium,Stock,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Stock,0.85,True,48,True,1,stuck stuck,True,,0.0,True,3.461
+en_US-ryan-medium,So,0,False,0,True,1,sir,True,sure,918.0,True,0.002
+en_US-ryan-medium,So,0.35,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,So,0.35,True,48,True,1,sure,True,sure,927.0,True,4.667
+en_US-ryan-medium,So,0.85,False,0,True,1,todays forecast is also sunny with light winds this afternoon,False,,0.0,False,0.003
+en_US-ryan-medium,So,0.85,True,48,True,1,sure sure,True,,0.0,True,3.385
+en_US-ryan-medium,Start,0,False,0,True,1,start,True,start,886.1,True,0.002
+en_US-ryan-medium,Start,0.35,False,0,True,1,todays forecast is very sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Start,0.35,True,45,True,1,start,True,start,892.1,True,4.412
+en_US-ryan-medium,Start,0.85,False,0,True,1,todays forecast is mostly sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Start,0.85,True,48,True,1,start,True,start,931.4,True,3.600
+en_US-ryan-medium,Don't stop,0,False,0,True,1,go and stop,True,,0.0,True,0.002
+en_US-ryan-medium,Don't stop,0.35,False,0,True,1,todays forecast is sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Don't stop,0.35,True,44,True,1,doing stuff,True,,0.0,True,4.674
+en_US-ryan-medium,Don't stop,0.85,False,0,True,1,todays forecast is a sunny with light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Don't stop,0.85,True,48,True,1,go and stop,True,,0.0,True,4.386
+en_US-ryan-medium,Stop the kitchen fan,0,False,0,True,1,stop the kitchen fan,True,,0.0,True,0.002
+en_US-ryan-medium,Stop the kitchen fan,0.35,False,0,True,1,todays forecast is not the kitchen fair light winds this afternoon,False,,0.0,False,0.002
+en_US-ryan-medium,Stop the kitchen fan,0.35,True,43,True,1,stop the kitchen fam,False,stop the kitchen fan,979.6,True,4.779
+en_US-ryan-medium,Stop the kitchen fan,0.85,False,0,True,1,todays forecast is mostly sun and light winds this afternoon,False,,0.0,False,0.003
+en_US-ryan-medium,Stop the kitchen fan,0.85,True,48,True,1,stop the kitchen fam,False,stop the kitchen fan,978.2,True,4.274

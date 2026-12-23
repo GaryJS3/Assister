@@ -5,7 +5,11 @@ using Assister.Modules.HomeAssistant;
 namespace Assister.Tools;
 
 public sealed record DeviceReference(string EntityId, string Name);
-public sealed record ControlReceipt(string Action, string[] EntityIds, DateTimeOffset CompletedAt, int? BrightnessPercent = null, int? SpeedPercent = null);
+public sealed record ControlledDevice(string EntityId, string Name, bool SupportsBrightness, bool SupportsFanSpeed);
+public sealed record ControlReceipt(string Action, string[] EntityIds, DateTimeOffset CompletedAt, int? BrightnessPercent = null, int? SpeedPercent = null)
+{
+    public ControlledDevice[] Devices { get; init; } = [];
+}
 public sealed record ControlAttempt(string Action, string[] EntityIds, string Outcome, DateTimeOffset AttemptedAt, int? BrightnessPercent = null, int? SpeedPercent = null);
 public sealed class DeviceConversationContext
 {
@@ -20,6 +24,19 @@ public sealed class DeviceConversationContext
     public ControlReceipt? LastCompleted { get; set; }
     public ControlAttempt? LastAttempted { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+    public void Confirm(string Action, IEnumerable<HomeAssistantEntity> Entities, int? Brightness, int? Speed)
+    {
+        var Devices = Entities.Select(Entity => new ControlledDevice(Entity.EntityId, Entity.Name,
+            Entity.SupportsBrightness, Entity.SupportsFanSpeed)).ToArray();
+        LastCompleted = new(Action, Devices.Select(Device => Device.EntityId).ToArray(), DateTimeOffset.UtcNow, Brightness, Speed)
+            { Devices = Devices };
+    }
+
+    // A failed or partially confirmed newer attempt must not suggest an older target.
+    public ControlReceipt? RecentControl() =>
+        LastAttempted is { Outcome: "completed" } && LastCompleted is { Devices.Length: > 0 } Receipt
+        && Receipt.CompletedAt >= DateTimeOffset.UtcNow.AddMinutes(-5) ? Receipt : null;
+
     public void Expire()
     {
         if (UpdatedAt < DateTimeOffset.UtcNow.AddMinutes(-5)) { References = []; Pending = null; AwaitingAction = false; AwaitingStateQuery = false; }

@@ -25,6 +25,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Update="models/hey-jarvis-independent-v1.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Protobuf Include="../../bridge/satellite.proto" GrpcServices="Both" />
     <Content Include="../../tones/*.json" Link="tones/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

@@ -156,7 +156,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             if (CurrentControl is null && Intent is { Kind: DirectIntentKind.TurnOn or DirectIntentKind.TurnOff or DirectIntentKind.SetBrightness or DirectIntentKind.SetFanSpeed })
                 CurrentControl = new(Intent.Kind == DirectIntentKind.TurnOn ? "turn_on" : Intent.Kind == DirectIntentKind.TurnOff ? "turn_off" : Intent.Kind == DirectIntentKind.SetFanSpeed ? "set_fan_speed" : "set_brightness",
                     Intent.Target, Intent.BrightnessPercent, Intent.ExplicitArea, Intent.SpeedPercent);
-            Step.Input(new { originalInput = Request.Message, normalizedInput = IntentClassifier.Normalize(Request.Message) }, false);
+            Step.Input(new { originalInput = Request.Message, classifierInput = ClassifierText, normalizedInput = IntentClassifier.Normalize(ClassifierText) });
             Step.Output(new { matched = Decision.Status == "matched", rule = Decision.Match?.Definition.BuiltIn == true && Intent is not null ? Intent.MatchedRule : Decision.Match?.Definition.Id, intent = Intent?.Kind.ToString(),
                 Intent?.Target, Intent?.BrightnessPercent, Intent?.SpeedPercent, Intent?.ExplicitArea, reason = Decision.Reason }, false);
             Step.Metadata(new { ruleId = Decision.Match?.Definition.Id, actionId = Decision.Match?.Definition.ActionId, integrationId = Decision.Match?.Definition.ActionId.Split('.')[0],
@@ -176,10 +176,28 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Intent is null)
         {
+            if (CurrentControl is null && DeviceContext?.RecentControl() is { } Receipt
+                && AdjustmentClarification(Request.Message, History, Receipt) is { } Question)
+            {
+                using (var Step = RunTracing.Start("Clarification", "Unclear device adjustment",
+                    "A percentage correction had no recognized control. Suggest the last confirmed target without executing anything."))
+                {
+                    Step.Output(new { question = Question });
+                    Step.Complete("ambiguous");
+                }
+                return Result(Question, "ambiguous", "clarification");
+            }
             if (LanguageModel is null) { return Result("I cannot handle that request yet.", "unmatched", "unhandled"); }
             try
             {
                 var Response = await LanguageModel.RespondAsync(Request, History, CancellationToken, TraceId, OnText, DeviceContext);
+                if (LanguageParser.Normalize(Response).Replace('’', '\'') is "i'm sorry, but i can't help with that" or "i can't help with that")
+                {
+                    using (var Step = RunTracing.Start("ResponseValidation", "Generic refusal",
+                        "The model returned a generic refusal without explaining the problem or asking a question."))
+                        Step.Complete("unmatched");
+                    return Result(Response, "unmatched", "language-model");
+                }
                 return Result(Response, "succeeded", "language-model");
             }
             catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested) { throw; }
@@ -300,12 +318,12 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 Step.Output(new { Response.Response, Response.Outcome });
                 Step.Complete(Response.Outcome);
             }
-            if (DeviceContext is not null && Resolution.Entities.All(Entity => Entity.Domain is "light" or "switch"))
+            if (DeviceContext is not null && Resolution.Entities.All(Entity => Entity.Domain is "light" or "switch" or "fan"))
             {
                 DeviceContext.References = Resolution.Entities.Take(10).Select(Entity => new DeviceReference(Entity.EntityId, Entity.Name)).ToArray();
                 DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
                 if (Response.Outcome == "succeeded" && CurrentControl is not null)
-                    DeviceContext.LastCompleted = new(CurrentControl.Action, Resolution.Entities.Select(Entity => Entity.EntityId).ToArray(), DateTimeOffset.UtcNow, Intent.BrightnessPercent, Intent.SpeedPercent);
+                    DeviceContext.Confirm(CurrentControl.Action, Resolution.Entities, Intent.BrightnessPercent, Intent.SpeedPercent);
                 if (CurrentControl is not null && DeviceContext.LastAttempted is { } Attempt)
                     DeviceContext.LastAttempted = Attempt with { Outcome = Response.Outcome == "succeeded" ? "completed" : Response.Outcome };
             }
@@ -328,5 +346,26 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             Logger.LogWarning("Home Assistant request failed ({FailureType}).", Error.GetType().Name);
             return Result("I could not confirm the command completed. Please check the device before trying again.", "failed");
         }
+    }
+
+    private static string? AdjustmentClarification(string Message, IReadOnlyList<LlmMessage> History, ControlReceipt Receipt)
+    {
+        var Text = LanguageParser.Normalize(Message);
+        var Explain = Text is "why" or "why not" && History.Count >= 2;
+        if (Explain) Text = LanguageParser.Normalize(History[^2].Content ?? "");
+        var Match = System.Text.RegularExpressions.Regex.Match(Text,
+            @"^(?:(?:can|could|would) you |please )?(?:send|set|make|change|adjust|dim|bring) .+? (?:to |at )?(?<amount>100|[0-9]{1,2})\s*(?:%|percent) instead$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        if (!Match.Success) return null;
+        var Amount = Match.Groups["amount"].Value;
+        var Property = Receipt.Devices.All(Device => Device.SupportsBrightness) ? "brightness"
+            : Receipt.Devices.All(Device => Device.SupportsFanSpeed) ? "speed" : null;
+        var Names = string.Join(" and ", Receipt.Devices.Select(Device => Device.Name));
+        var Question = Property is null || Receipt.Devices.Length > 3
+            ? $"Which device and setting did you mean by {Amount} percent?"
+            : $"Did you mean to set the {Property} of {Names} to {Amount} percent? Please repeat the command with the device name.";
+        if (!Explain) return Question;
+        return History[^1].Content == Question
+            ? $"I couldn't tell which device you meant, so I didn't change anything. {Question}" : null;
     }
 }

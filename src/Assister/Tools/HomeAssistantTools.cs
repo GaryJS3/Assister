@@ -97,7 +97,8 @@ public sealed class HomeAssistantTool(string Name, HomeAssistantStateCache Cache
             foreach (var Id in Ids) { Context.CompletedControls.Add(Id); }
             if (Context.Conversation is { } Conversation)
             {
-                Conversation.LastCompleted = new(Authorized.Action, Context.CompletedControls.Order().ToArray(), DateTimeOffset.UtcNow, Brightness, Speed);
+                Conversation.Confirm(Authorized.Action, Snapshot.Entities.Where(Entity => Context.CompletedControls.Contains(Entity.EntityId))
+                    .OrderBy(Entity => Entity.EntityId), Brightness, Speed);
                 Conversation.LastAttempted = new(Authorized.Action, Ids, "completed", DateTimeOffset.UtcNow, Brightness, Speed);
             }
             return JsonSerializer.Serialize(new { status = "completed", action = Authorized.Action, entity_ids = Ids, requested_speed_pct = Speed,

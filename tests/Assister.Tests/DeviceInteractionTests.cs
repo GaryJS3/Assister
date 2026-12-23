@@ -400,6 +400,63 @@ public sealed class DeviceInteractionTests
     }
 
     [Fact]
+    public async Task GarbledOfficeCorrectionAsksAndExplainsWithoutChangingBrightness()
+    {
+        await using var App = await Fixture.Create();
+        var First = await App.Send("Turn on the office lights.");
+        Assert.Equal("succeeded", First.Outcome);
+        App.RecreateCoordinator();
+        var FollowUp = await App.Send("Can you send the matri to 50% instead?", First.ConversationId);
+        Assert.Equal("ambiguous", FollowUp.Outcome);
+        Assert.Contains("brightness", FollowUp.Response);
+        Assert.Contains("Yellow Light", FollowUp.Response);
+        Assert.Contains("White Light", FollowUp.Response);
+        Assert.Contains("50 percent", FollowUp.Response);
+        var Why = await App.Send("Why not?", First.ConversationId);
+        Assert.Contains("didn't change anything", Why.Response);
+        Assert.Single(App.Actions.Calls);
+        Assert.Empty(App.Model.Requests);
+    }
+
+    [Fact]
+    public async Task GenericRefusalDoesNotReportSuccessfulHandling()
+    {
+        await using var App = await Fixture.Create();
+        App.Model.Responses.Enqueue(new("I'm sorry, but I can't help with that.", [], "stop"));
+        Assert.Equal("unmatched", (await App.Send("Why not?")).Outcome);
+    }
+
+    [Fact]
+    public async Task UnconfirmedAttemptDoesNotSuggestAnEarlierDevice()
+    {
+        await using var App = await Fixture.Create();
+        var First = await App.Send("Turn on the office lights.");
+        App.Actions.FailOn = "light.bedroom";
+        var Failed = await App.Send("Turn off the bedroom light.", First.ConversationId);
+        Assert.Equal("failed", Failed.Outcome);
+        App.Model.Responses.Enqueue(new("Which setting?", [], "stop"));
+        await App.Send("Can you send the matri to 50% instead?", First.ConversationId);
+        Assert.DoesNotContain("Last confirmed device action", Assert.Single(App.Model.Requests).Messages[0].Content);
+        Assert.Equal(2, App.Actions.Calls.Count);
+    }
+
+    [Fact]
+    public async Task ModelReceivesConfirmedCapabilitiesOnlyInSameConversation()
+    {
+        await using var App = await Fixture.Create();
+        var First = await App.Send("Turn on the office lights.");
+        App.Model.Responses.Enqueue(new("They support brightness.", [], "stop"));
+        App.Model.Responses.Enqueue(new("Which devices?", [], "stop"));
+        await App.Send("What can they do?", First.ConversationId);
+        await App.Send("What can they do?", Satellite: "other");
+        var Prompt = App.Model.Requests[0].Messages[0].Content;
+        Assert.Contains("light.office_fan", Prompt);
+        Assert.Contains("\"SupportsBrightness\":true", Prompt);
+        Assert.DoesNotContain("light.office_fan", App.Model.Requests[1].Messages[0].Content);
+        Assert.Single(App.Actions.Calls);
+    }
+
+    [Fact]
     public async Task OnOrOffMustBeClarifiedAndReferencesPersistAcrossCoordinatorInstances()
     {
         await using var App = await Fixture.Create();

@@ -7,6 +7,10 @@ using Assister.Contracts;
 
 namespace Assister.Diagnostics;
 
+// Only fixed reason codes and relative timing leave the host for rejected speech.
+public sealed record ListeningEvent(int ElapsedMs, string Reason, int RemainingMs);
+public sealed record ListeningReport(Guid VoiceSessionId, ListeningEvent[] Events);
+
 public sealed record DiagnosticStep(Guid Id, Guid? ParentId, int Sequence, string Kind, string Name,
     string Status, DateTimeOffset StartedAt, double DurationMilliseconds, string Summary,
     JsonElement? Input, JsonElement? Output, JsonElement? Metadata, bool InputTruncated, bool OutputTruncated);
@@ -16,6 +20,7 @@ public sealed record DiagnosticRun(Guid RunId, string Source, DateTimeOffset Sta
     string? HandledBy, IReadOnlyList<DiagnosticStep> Steps)
 {
     public bool HasFailures { get; init; }
+    public ListeningEvent[]? Listening { get; init; }
 }
 
 // Every diagnostic write passes through this sanitizer, including summary fields and persisted data.
@@ -322,7 +327,25 @@ public sealed class RunStore : IDisposable
     internal void Finish(RunTracing.RunScope Scope)
     {
         if (!Active.Remove(Scope.Run.RunId)) { return; }
-        var Run = Scope.Snapshot(true);
+        Save(Scope.Snapshot(true));
+    }
+    public bool RecordListening(Guid Id, ListeningReport Report)
+    {
+        if (Report.Events is not { Length: > 0 and <= 32 } || Report.Events.Any(Item => Item is null ||
+            Item.ElapsedMs < 0 || Item.RemainingMs is < 0 or > 300000 ||
+            Item.Reason is not ("Command" or "Fact" or "General" or "Conversation" or "Clarification" or
+                "unrelated" or "noise-acknowledgment-or-overlap" or "playback-echo" or "repeated-wake" or "session-control")))
+            return false;
+        lock (Gate)
+        {
+            if (Get(Id) is not { Source: "voice", FinishedAt: not null, Listening: null } Run ||
+                Run.VoiceSessionId != Report.VoiceSessionId || !Run.Steps.Any(S => S.Kind == "VoiceRouting")) return false;
+            Save(Run with { Listening = Report.Events });
+            return true;
+        }
+    }
+    private void Save(DiagnosticRun Run)
+    {
         Completed[Run.RunId] = Run;
         while (Completed.Count > Math.Min(MaximumRuns, 100)) { Completed.Remove(Completed.Keys.First()); }
         if (Database is null) { return; }

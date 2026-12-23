@@ -10,6 +10,23 @@ namespace Assister.Tests;
 public sealed class DirectIntentTests
 {
     [Theory]
+    [InlineData("Turn kitchen lights to 30%.", 30)]
+    [InlineData("set kitchen lights to 10", 10)]
+    [InlineData("Hey Jarvis, set kitchen lights to 100%.", 100)]
+    public async Task RealTimePreservesBrightnessAndExplicitRoom(string Transcript, int Expected)
+    {
+        var (Coordinator, Fake, _) = Create();
+        var (Intent, Text) = LiveSessionRules.AssistantIntent(Transcript, false);
+        Assert.Equal(LiveIntent.Request, Intent);
+        var Result = await Coordinator.ProcessAsync(new(Text, "echomuse-test", "office", NewConversation: true), default);
+        Assert.Equal("succeeded", Result.Outcome);
+        var Action = Assert.Single(Fake.Calls);
+        Assert.Equal(Expected, Action.BrightnessPercent);
+        Assert.Equal(["light.kitchen_ceiling", "light.kitchen_counter"], Action.EntityIds.Order());
+        Assert.Equal(LiveIntent.Ignore, LiveSessionRules.AssistantIntent(Text, true).Intent);
+    }
+
+    [Theory]
     [InlineData("What's the temperature in the office right now?")]
     [InlineData("What is the temperature in my office now?")]
     [InlineData("Hey Jarvis, what's the temperature of our office right now please?")]

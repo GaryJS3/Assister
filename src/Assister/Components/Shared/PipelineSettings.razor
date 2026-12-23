@@ -1,0 +1,72 @@
+@inject BrowserApi Api
+
+<section class="card">
+    <h2>@(SatelliteId is null ? "Default voice pipeline" : "Voice pipeline")</h2>
+    @if (ready)
+    {
+        <p>Next activation <strong>@selection.Text("effective")</strong> · Requested @selection.Text("requested")
+            @if (SatelliteId is not null) { <span>· Default @selection.Text("defaultMode")</span> }
+        </p>
+        <p class="subtle">@compatibility Changes apply on the next activation.</p>
+        @if (selection.Flag("forceTurnBased")) { <p>TurnBased rollback is active for all satellites.</p> }
+        <div class="row">
+            <label>Pipeline
+                <select @bind="mode" disabled="@busy">
+                    @if (SatelliteId is not null) { <option value="Inherit">Inherit default</option> }
+                    <option>TurnBased</option>
+                    <option disabled="@(SatelliteId is not null)" value="RealTime">RealTime (preview)</option>
+                </select>
+            </label>
+            @if (SatelliteId is null)
+            {
+                <label><input type="checkbox" @bind="force" disabled="@busy" /> Force TurnBased on all satellites</label>
+            }
+            <label>Device admin token <input type="password" autocomplete="off" @bind="token" disabled="@busy" /></label>
+            <button disabled="@busy" @onclick="Save">Save pipeline</button>
+        </div>
+    }
+    <Notice Message="@message" Error="@error" />
+</section>
+
+@code {
+    [Parameter] public string? SatelliteId { get; set; }
+    string Path => "/api/settings/voice-pipeline" + (SatelliteId is null ? "" : "?satelliteId=" + Uri.EscapeDataString(SatelliteId));
+    JsonElement selection;
+    string mode = "", token = "", message = "", compatibility = "";
+    bool busy, ready, error, force;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        await Load();
+        StateHasChanged();
+    }
+
+    async Task Load()
+    {
+        try
+        {
+            var data = await Api.Get(Path);
+            selection = data.Prop("selection");
+            compatibility = data.Text("compatibility");
+            mode = SatelliteId is null ? selection.Text("defaultMode") : selection.Text("overrideMode", "Inherit");
+            force = SatelliteId is null && selection.Flag("forceTurnBased");
+            ready = true;
+        }
+        catch (Exception ex) { error = true; message = ex.Message; }
+    }
+
+    async Task Save()
+    {
+        busy = true;
+        try
+        {
+            await Api.Put(Path, new { mode, forceTurnBased = force }, token);
+            message = "Pipeline preference saved.";
+            error = false;
+            await Load();
+        }
+        catch (Exception ex) { error = true; message = ex.Message; }
+        finally { token = ""; busy = false; }
+    }
+}

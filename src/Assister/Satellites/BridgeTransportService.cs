@@ -169,7 +169,7 @@ public sealed class BridgeTransportService(SatelliteManager Manager, IServiceSco
             try
             {
                 await using var Scope = Scopes.CreateAsyncScope();
-                var Pipeline = Scope.ServiceProvider.GetRequiredService<VoicePipeline>();
+                var Pipeline = Scope.ServiceProvider.GetRequiredService<VoiceActivationRouter>();
                 var Result = await Pipeline.RunAsync(Connection, Guid.TryParse(Conversation, out var Id) ? Id : null, Token);
                 await Outgoing.Writer.WriteAsync(new() { Type = "session-result", Text = Result.Outcome,
                     SessionId = Connection.TransportSession, ConversationId = Result.Session.ConversationId?.ToString() ?? "" }, Token);

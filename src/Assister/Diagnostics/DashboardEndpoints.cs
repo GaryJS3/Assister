@@ -12,6 +12,8 @@ public static class DashboardEndpoints
         App.Services.GetRequiredService<RunStore>();
         App.MapRunAudio();
         App.MapGet("/api/diagnostics/runs", (RunStore Store) => Results.Ok(Store.Snapshot()));
+        App.MapPost("/api/diagnostics/runs/{id:guid}/listening", (Guid Id, ListeningReport Report, RunStore Store) =>
+            Store.RecordListening(Id, Report) ? Results.NoContent() : Results.BadRequest());
         App.MapGet("/api/diagnostics/runs/{id}", (string Id, RunStore Store) =>
             Guid.TryParse(Id, out var RunId) && Store.Get(RunId) is { } Run ? Results.Ok(Run) : Results.NotFound());
         App.MapGet("/api/diagnostics/health", async (AssisterDbContext Database, HomeAssistantClient HomeAssistant,

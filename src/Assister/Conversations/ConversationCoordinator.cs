@@ -105,6 +105,16 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
             catch (JsonException) { DeviceContext = new(); }
             DeviceContext.Expire();
             DeviceContext.SourceDeviceId = SourceDevice;
+            using (var Step = RunTracing.Start("ConversationContext", "Conversation context",
+                "Check which conversation, recent turns and confirmed device action reached this request."))
+            {
+                Step.Metadata(new { requestedConversationId = Request.ConversationId, Request.NewConversation,
+                    conversationId = Conversation.Id, previousRunId = DeviceContext.LastResponseRunId,
+                    lifetimeSeconds = Lifetime, historyTurns = History.Count / 2,
+                    lastAttemptOutcome = DeviceContext.LastAttempted?.Outcome, hasRecentControl = DeviceContext.RecentControl() != null });
+                Step.Output(new { DeviceContext.References, DeviceContext.Pending, lastConfirmedControl = DeviceContext.RecentControl() });
+                Step.Complete();
+            }
             async Task Deliver(string Text, CancellationToken Token)
             {
                 Emitted = true;

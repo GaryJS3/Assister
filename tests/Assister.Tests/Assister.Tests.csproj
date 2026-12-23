@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../../tools/Assister.EchoProbe/OfficeStopReport.cs" Link="OfficeStopReport.cs" />
     <None Update="Fixtures/smart-turn-features.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

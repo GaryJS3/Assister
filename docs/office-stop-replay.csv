@@ -1,0 +1,13 @@
+TrialGroup,Session,Outcome,RingFrames,RoomDbfs,RoomAboveThreshold,PromptToDecisionMs,DecisionToCloseMs,DecisionToQuietMs
+December22,89747927,within-250ms,,-46.0,False,1501,44,229
+December22,46004418,within-250ms,,-45.9,False,1420,35,173
+December22,473816931,within-250ms,,-44.1,False,1541,25,155
+December22,756121221,within-250ms,,-44.5,False,1507,23,143
+December22,716140079,over-250ms,,-37.2,True,1551,23,583
+December22,1880646929,within-250ms,,-46.1,False,1544,33,239
+December23,984577638,over-250ms,,-49.3,False,2950,34,308
+December23,350869809,over-250ms,,-48.6,False,1485,54,345
+December23,1406015138,over-250ms,,-18.1,True,3337,47,316
+December23,158742452,within-250ms,,-44.6,False,2532,32,85
+December23,1868224857,over-250ms,,-37.4,True,1474,48,1743
+December23,2054998766,over-250ms,,-47.3,False,1492,74,302

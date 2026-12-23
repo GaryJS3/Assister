@@ -10,6 +10,7 @@
 </PageHeader>
 <Notice Message="@notice" Error="@error" />
 @if(!Focused){
+<PipelineSettings />
 <section class="card">
     <div class="row"><h2>Satellites</h2><span class="status-pill">@satellites.Length devices</span></div>
     <div class="table-wrap"><table><thead><tr><th>Name</th><th>Area</th><th>Provider</th><th>Connection</th><th>Ownership</th><th>Activity</th><th>Last seen</th></tr></thead><tbody>
@@ -43,6 +44,11 @@
             <JsonDetails Title="Observed capabilities" Data="@runtime.Prop("capabilities")" />
             @if(runtime.Number("voiceOwnership")==3){<button @onclick="@(() => Command("POST", SatellitePath(id) + "/retry-ownership"))">Retry voice ownership</button>}
         }else if(tab=="Voice"){
+            <PipelineSettings @key="id" SatelliteId="@id" />
+            @if (device.Text("providerType") == "EchoMuse")
+            {
+                <FollowUpSettings @key="(id, nameof(FollowUpSettings))" SatelliteId="@id" />
+            }
             <div class="grid">
                 <div class="panel"><h3>Active wake words</h3>@string.Join(", ",runtime.Prop("voiceConfiguration").Prop("activeWakeWords").Items().Select(x=>x.String()))</div>
                 <div class="panel"><h3>Last wake word</h3>@runtime.Text("wakeWord","None")</div>

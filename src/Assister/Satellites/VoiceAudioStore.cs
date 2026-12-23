@@ -67,7 +67,9 @@ public sealed class VoiceAudioStore : IDisposable
             this.Chunks = Chunks;
             Lifetime = CancellationTokenSource.CreateLinkedTokenSource(Token);
             Lifetime.CancelAfter(TimeSpan.FromMinutes(2));
-            Lifetime.Token.Register(() => Done.TrySetCanceled(Lifetime.Token));
+            // The pump can dispose Lifetime while cancellation callbacks run.
+            var StreamToken = Lifetime.Token;
+            StreamToken.Register(() => Done.TrySetCanceled(StreamToken));
             // Observe failures even when cancellation wins the turn's wait.
             _ = Done.Task.ContinueWith(Task => _ = Task.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }

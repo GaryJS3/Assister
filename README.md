@@ -11,6 +11,8 @@ Local voice orchestration in C# and .NET 10. Deterministic intents precede LLM r
 
 ## Current implementation
 
+Voice development follows the [RealTime architecture plan](docs/realtime-pipeline.md) and [progress log](docs/realtime-progress.md). TurnBased remains the default for managed transports. The [Office RealTime assistant](docs/office-assistant.md) has a dedicated, explicitly enabled device host and can perform real actions.
+
 For historical deployment checkpoints, see [progress.md](progress.md) and the
 [S1 live deployment results](docs/voice-s1-deployment.md). The November 13 review did not inspect the running revision.
 The current checkout has 726 passing .NET tests (645 unit/component, 81 integration), plus 20 browser-script tests;

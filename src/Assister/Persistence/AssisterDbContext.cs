@@ -4,6 +4,8 @@ namespace Assister.Persistence;
 
 public sealed class AssisterDbContext(DbContextOptions<AssisterDbContext> Options) : DbContext(Options)
 {
+    public DbSet<Assister.Voice.PipelinePreference> PipelinePreferences => Set<Assister.Voice.PipelinePreference>();
+    public DbSet<Assister.Voice.FollowUpPreference> FollowUpPreferences => Set<Assister.Voice.FollowUpPreference>();
     public DbSet<Installation> Installations => Set<Installation>();
     public DbSet<Assister.Satellites.Satellite> Satellites => Set<Assister.Satellites.Satellite>();
     public DbSet<Conversation> Conversations => Set<Conversation>();
@@ -13,6 +15,10 @@ public sealed class AssisterDbContext(DbContextOptions<AssisterDbContext> Option
 
     protected override void OnModelCreating(ModelBuilder ModelBuilder)
     {
+        ModelBuilder.Entity<Assister.Voice.FollowUpPreference>().HasOne<Assister.Satellites.Satellite>()
+            .WithMany().HasForeignKey(Row => Row.Id).OnDelete(DeleteBehavior.Cascade);
+        ModelBuilder.Entity<Assister.Voice.PipelinePreference>().HasOne<Assister.Satellites.Satellite>()
+            .WithMany().HasForeignKey(Row => Row.SatelliteId).OnDelete(DeleteBehavior.Cascade);
         ModelBuilder.Entity<Assister.Intents.IntentDefinitionRow>().Property(Row => Row.Version).IsConcurrencyToken();
         ModelBuilder.Entity<Conversation>().HasIndex(Row => Row.SatelliteId);
         ModelBuilder.Entity<ConversationTurn>().HasIndex(Row => new { Row.ConversationId, Row.Id });

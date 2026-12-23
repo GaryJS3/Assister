@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Assister.Contracts;
+using Assister.Diagnostics;
 using Assister.Modules.HomeAssistant;
 using System.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
@@ -14,6 +15,56 @@ namespace Assister.IntegrationTests;
 
 public sealed class TextRequestTests
 {
+    [Fact]
+    public async Task DisabledPayloadCaptureRetainsRoutingFlagsWithoutIntermediateTranscripts()
+    {
+        await using var Factory = new TestApplication(Path.Combine(Path.GetTempPath(), "assister-tests", Guid.NewGuid().ToString()),
+            CapturePayloads: false);
+        using var Http = Factory.CreateClient();
+        var Request = new UserRequest("what is the state of light.desk")
+        {
+            VoiceTrace = new(Guid.NewGuid(), 1, 2, "private transcript", "private verified", "private routing", "en", 170)
+        };
+        var Result = await (await Http.PostAsJsonAsync("/api/test/message", Request)).Content.ReadFromJsonAsync<RequestResult>();
+        var Run = await Http.GetFromJsonAsync<JsonElement>("/api/diagnostics/runs/" + Result!.RunId);
+        Assert.DoesNotContain("private", Run.GetRawText());
+        var Routing = Run.GetProperty("steps").EnumerateArray().Single(S => S.GetProperty("kind").GetString() == "VoiceRouting");
+        Assert.True(Routing.GetProperty("metadata").GetProperty("routingChanged").GetBoolean());
+    }
+
+    [Fact]
+    public async Task LiveTraceLinksTranscriptionRoutingAndPreviousActionWithoutAuthorizingChanges()
+    {
+        await using var Factory = new TestApplication(Path.Combine(Path.GetTempPath(), "assister-tests", Guid.NewGuid().ToString()));
+        using var Http = Factory.CreateClient();
+        var First = await (await Http.PostAsJsonAsync("/api/test/message", new UserRequest("turn the light off", Area: "office")))
+            .Content.ReadFromJsonAsync<RequestResult>();
+        var Trace = new LiveVoiceTrace(Guid.NewGuid(), 12, 3, "Hey Jarvis, turn the light on", "turn the light on",
+            "turn on the light", "en", 165);
+        var Request = new UserRequest("Can you send the matri to 50% instead?", Area: "office", ConversationId: First!.ConversationId)
+            { VoiceTrace = Trace };
+        var Result = await (await Http.PostAsJsonAsync("/api/test/message", Request)).Content.ReadFromJsonAsync<RequestResult>();
+        Assert.Equal("ambiguous", Result!.Outcome);
+        Assert.Single(Factory.Fake.Calls);
+        var Run = await Http.GetFromJsonAsync<JsonElement>("/api/diagnostics/runs/" + Result.RunId);
+        Assert.Equal("voice", Run.GetProperty("source").GetString());
+        Assert.Equal(Trace.SessionId, Run.GetProperty("voiceSessionId").GetGuid());
+        JsonElement Step(string Kind) => Run.GetProperty("steps").EnumerateArray().Single(S => S.GetProperty("kind").GetString() == Kind);
+        Assert.Equal(Trace.Transcript, Step("SpeechToText").GetProperty("output").GetProperty("text").GetString());
+        Assert.True(Step("VoiceRouting").GetProperty("metadata").GetProperty("coordinatorChanged").GetBoolean());
+        Assert.Equal(Request.Message, Step("IntentClassification").GetProperty("input").GetProperty("classifierInput").GetString());
+        Assert.Equal(First.RunId, Step("ConversationContext").GetProperty("metadata").GetProperty("previousRunId").GetGuid());
+        Assert.Equal("ambiguous", Step("Clarification").GetProperty("status").GetString());
+        var PathName = "/api/diagnostics/runs/" + Result.RunId;
+        var Report = new ListeningReport(Trace.SessionId, [new(2000, "Clarification", 14998), new(4200, "unrelated", 12798)]);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Http.PostAsJsonAsync(PathName + "/listening", Report with { VoiceSessionId = Guid.NewGuid() })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Http.PostAsJsonAsync(PathName + "/listening", Report with { Events = [new(1, "arbitrary speech", 2)] })).StatusCode);
+        (await Http.PostAsJsonAsync(PathName + "/listening", Report)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.BadRequest, (await Http.PostAsJsonAsync(PathName + "/listening", Report)).StatusCode);
+        Assert.Equal(Report.Events, (await Http.GetFromJsonAsync<DiagnosticRun>(PathName))!.Listening);
+        Assert.Single(Factory.Fake.Calls);
+    }
+
     [Fact]
     public async Task TextStopBypassesBusyConversationAndCancelsOnlyItsSatellite()
     {
@@ -100,7 +151,7 @@ public sealed class TextRequestTests
         Assert.Equal("debug", Run.GetProperty("source").GetString());
         Assert.Equal(Result.Response, Run.GetProperty("rawResponse").GetString());
         Assert.Equal(Result.SpokenResponse, Run.GetProperty("spokenResponse").GetString());
-        Assert.Equal(5, Run.GetProperty("steps").GetArrayLength());
+        Assert.Contains(Run.GetProperty("steps").EnumerateArray(), Step => Step.GetProperty("kind").GetString() == "ConversationContext");
         Assert.All(Run.GetProperty("steps").EnumerateArray(), Step =>
         {
             Assert.NotEqual("running", Step.GetProperty("status").GetString());
@@ -146,7 +197,7 @@ public sealed class TextRequestTests
         Assert.NotEqual(First.ConversationId, Reset!.ConversationId);
     }
 
-    private sealed class TestApplication(string Directory, bool FakeLlm = false) : WebApplicationFactory<Program>
+    private sealed class TestApplication(string Directory, bool FakeLlm = false, bool CapturePayloads = true) : WebApplicationFactory<Program>
     {
         public FakeHomeAssistant Fake { get; } = new();
 
@@ -155,6 +206,7 @@ public sealed class TextRequestTests
             Builder.ConfigureAppConfiguration((_, Configuration) => Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Assister:DataPath"] = Directory,
+                ["Diagnostics:CapturePayloads"] = CapturePayloads.ToString(),
                 ["HomeAssistant:Url"] = "",
                 ["LanguageModel:BaseUrl"] = "http://127.0.0.1:1/v1"
             }));
