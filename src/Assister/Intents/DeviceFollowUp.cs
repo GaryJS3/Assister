@@ -14,6 +14,33 @@ internal sealed record DeviceFollowUp(HomeAssistantEntity[] Targets, ControlRequ
     private static readonly Regex Reversal = new(
         @"^you just turned (?:the )?lights (?<previous>on|off) in (?:the )?" + RoomName +
         @"[.,] (?:(?:can|could|would) you )?turn them back (?<power>on|off)$", RegexOptions.NonBacktracking);
+    private static readonly Regex LevelWithTail = new(
+        @"^(?:(?<command>set|turn|change|adjust|dim|brighten|make|bring) [^%?!;]+? (?:to|at) )?" +
+        @"(?<level>-?[0-9]{1,3})\s*(?:%|percent\b)(?<tail>.+)$", RegexOptions.NonBacktracking);
+    private static readonly Regex AdditionalLevel = new(
+        @"\b(?:to|at) (?<level>-?[0-9]{1,3})\s*(?:%|percent\b)", RegexOptions.NonBacktracking);
+    private static readonly Regex NamedDevice = new(
+        @"^(?:no,? )?(?:the|my|our) (?:[\p{L}\p{N}'’-]+ ){1,5}(?:tv|television|light|lamp|fan|switch|outlet|plug|speaker)$",
+        RegexOptions.NonBacktracking);
+
+    // Never split a hesitant or conflicting level request into independently
+    // executable clauses. Explicit same-target corrections were handled first.
+    internal static string? UnclearLevel(string Message)
+    {
+        var Match = LevelWithTail.Match(IntentClassifier.Normalize(Message));
+        if (!Match.Success) return null;
+        var Tail = Match.Groups["tail"].Value.Trim();
+        if (Tail is "speed" or "brightness" or "instead" or "please") return null;
+        var First = Match.Groups["level"].Value;
+        var Second = AdditionalLevel.Match(Tail);
+        if (Second.Success)
+            return $"I heard {First} percent and {Second.Groups["level"].Value} percent. Which final setting do you want? Please repeat the command with the device name and one percentage.";
+        return Match.Groups["command"].Success
+            ? $"I heard {First} percent. Could you repeat the full command with the device name and final setting?"
+            : null;
+    }
+
+    internal static bool NamesDeviceOnly(string Message) => NamedDevice.IsMatch(LanguageParser.Normalize(Message));
 
     internal static bool IsRoomReversal(string Text) =>
         Text.StartsWith("you just turned ", StringComparison.Ordinal) && Text.Contains(" in ", StringComparison.Ordinal);
@@ -97,15 +124,18 @@ internal sealed record DeviceFollowUp(HomeAssistantEntity[] Targets, ControlRequ
 
     private static bool MatchesName(HomeAssistantEntity Entity, string Reply)
     {
-        // Only omit the assigned room prefix and/or final device type.
-        // Arbitrary fragments, IDs from other rooms and fuzzy names cannot select a device.
+        // A registry name can include the assigned room or omit it. Normalize
+        // both sides against that one room, never an arbitrary word prefix.
         if (Reply == Entity.EntityId) return true;
-        if (Reply is "" or "light" or "lights" or "switch" or "fan" or "on" or "off") return false;
         var Name = LanguageParser.Noun(Entity.Name);
-        if (Name == Reply || Name == Reply + " " + Entity.Domain ||
-            Entity.Domain == "light" && Reply.EndsWith(" light", StringComparison.Ordinal) && Name == Reply + "s") return true;
-        if (Entity.AreaName == null) return false;
-        var Prefix = LanguageParser.Normalize(Entity.AreaName) + " ";
-        return Name == Prefix + Reply || Name == Prefix + Reply + " " + Entity.Domain;
+        if (!string.IsNullOrWhiteSpace(Entity.AreaName))
+        {
+            var Prefix = LanguageParser.Normalize(Entity.AreaName) + " ";
+            if (Name.StartsWith(Prefix, StringComparison.Ordinal)) Name = Name[Prefix.Length..];
+            if (Reply.StartsWith(Prefix, StringComparison.Ordinal)) Reply = Reply[Prefix.Length..];
+        }
+        if (Reply is "" or "light" or "lights" or "switch" or "fan" or "on" or "off") return false;
+        return Name == Reply || Name == Reply + " " + Entity.Domain ||
+            Entity.Domain == "light" && Reply.EndsWith(" light", StringComparison.Ordinal) && Name == Reply + "s";
     }
 }

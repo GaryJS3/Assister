@@ -13,6 +13,7 @@ using Assister.Speech.Wyoming;
 using Assister.Satellites;
 using Microsoft.EntityFrameworkCore;
 using Assister.Updates;
+using System.Text.RegularExpressions;
 
 namespace Assister;
 
@@ -20,6 +21,11 @@ public static class ServiceRegistration
 {
     public static IServiceCollection AddAssisterServices(this IServiceCollection Services)
     {
+        // One utterance can exercise dozens of static patterns across intent,
+        // schedule and voice handlers. Keep them across turns without changing
+        // match timeouts or overriding a host that explicitly disabled caching.
+        if (Regex.CacheSize is > 0 and < 128) Regex.CacheSize = 128;
+
         Services.AddSingleton<Assister.Modules.GoogleCalendar.CalendarStore>();
         Services.AddSingleton<Assister.Modules.GoogleCalendar.GoogleCalendarClient>();
         Services.AddSingleton<Assister.Modules.GoogleCalendar.CalendarDeletion>();

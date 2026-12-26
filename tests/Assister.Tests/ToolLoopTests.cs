@@ -62,7 +62,7 @@ public sealed class ToolLoopTests
         Assert.Equal("ha_search", Provenance.GetProperty("tool").GetString());
     }
     [Theory]
-    [InlineData("How much solar power did I get yesterday?")]
+    [InlineData("How does solar power work?")]
     [InlineData("Can you explain why the sky is blue?")]
     public async Task GeneralQuestionsAlwaysOfferHomeToolsWithoutRequiringToolUse(string Message)
     {

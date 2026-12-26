@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Buffers;
 
 namespace Assister.Modules.HomeAssistant;
 
@@ -6,15 +6,36 @@ namespace Assister.Modules.HomeAssistant;
 // nouns describe a domain, rather than matching trackers/helpers with similar names.
 public static class HomeAssistantEntitySearch
 {
-    public static string[] Words(string Text) => Regex.Matches(Text.ToLowerInvariant(), "[a-z0-9]+",
-        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)).Select(Match => Match.Value switch
+    private static readonly SearchValues<char> WordCharacters = SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789");
+
+    // Search walks the entire household registry. Read each ASCII word once
+    // without allocating regex matches or relying on a wall-clock timeout.
+    public static string[] Words(string Text)
+    {
+        var Remaining = Text.ToLowerInvariant().AsSpan();
+        var Result = new List<string>();
+        var Seen = new HashSet<string>(StringComparer.Ordinal);
+        while (!Remaining.IsEmpty)
         {
-            "lights" or "lamp" or "lamps" => "light",
-            "switches" => "switch",
-            "sensors" => "sensor",
-            "fans" => "fan",
-            _ => Match.Value
-        }).Where(Word => Word is not ("the" or "a" or "in" or "of")).Distinct().ToArray();
+            var Start = Remaining.IndexOfAny(WordCharacters);
+            if (Start < 0) break;
+            Remaining = Remaining[Start..];
+            var End = Remaining.IndexOfAnyExcept(WordCharacters);
+            if (End < 0) End = Remaining.Length;
+            var Word = Remaining[..End] switch
+            {
+                "lights" or "lamp" or "lamps" => "light",
+                "switches" => "switch",
+                "sensors" => "sensor",
+                "fans" => "fan",
+                "the" or "a" or "in" or "of" => null,
+                _ => Remaining[..End].ToString()
+            };
+            if (Word != null && Seen.Add(Word)) Result.Add(Word);
+            Remaining = Remaining[End..];
+        }
+        return Result.ToArray();
+    }
 
     public static HomeAssistantEntity[] Find(IEnumerable<HomeAssistantEntity> Entities, string Query,
         string? Area = null, IReadOnlyList<string>? Domains = null)
@@ -24,8 +45,13 @@ public static class HomeAssistantEntitySearch
         var DomainFilter = Domains ?? (Inferred.Length == 1 ? Inferred : null);
         var Names = Terms.Where(Word => DomainFilter is null || !DomainFilter.Contains(Word)).ToArray();
         var Candidates = Entities.Where(Entity => DomainFilter is null || DomainFilter.Contains(Entity.Domain)).ToArray();
-        bool Matches(HomeAssistantEntity Entity) => Names.All(Word => Words(SearchText(Entity)).Contains(Word)
-            || Word == "temperature" && Entity.IsTemperature);
+        bool Matches(HomeAssistantEntity Entity, string[]? RequiredRoom = null)
+        {
+            if (Names.Length == 0 && RequiredRoom == null) return true;
+            var Tokens = Words(SearchText(Entity));
+            return Names.All(Word => Tokens.Contains(Word) || Word == "temperature" && Entity.IsTemperature)
+                && (RequiredRoom == null || RequiredRoom.All(Tokens.Contains));
+        }
         bool InArea(HomeAssistantEntity Entity) => string.Equals(Area, Entity.AreaId, StringComparison.OrdinalIgnoreCase)
             || string.Equals(Area, Entity.AreaName, StringComparison.OrdinalIgnoreCase);
         var Found = Candidates.Where(Entity => (Area is null || InArea(Entity)) && Matches(Entity)).ToArray();
@@ -34,8 +60,7 @@ public static class HomeAssistantEntitySearch
             // Never widen to another assigned area. Only discover unassigned devices whose
             // actual name, alias, ID or device name contains the requested room.
             var RoomWords = Words(Area);
-            Found = Candidates.Where(Entity => string.IsNullOrWhiteSpace(Entity.AreaId) && Matches(Entity)
-                && RoomWords.All(Word => Words(SearchText(Entity)).Contains(Word))).ToArray();
+            Found = Candidates.Where(Entity => string.IsNullOrWhiteSpace(Entity.AreaId) && Matches(Entity, RoomWords)).ToArray();
         }
         // A room-only entity ID (light.master_bedroom) must not hide sibling lights.
         // IDs remain exact matches when explicitly requested as IDs.

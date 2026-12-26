@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Assister;
 using Assister.Contracts;
 using Assister.Intents;
@@ -77,6 +78,21 @@ try
         try
         {
             await Writer.WriteLineAsync(JsonSerializer.Serialize(await Replay(Row), Options));
+        }
+        catch (RegexMatchTimeoutException Error)
+        {
+            // Never include the input, pattern or exception message in a report.
+            // A replay can already have advanced conversation state. Do not retry it.
+            Errors++;
+            var Site = new System.Diagnostics.StackTrace(Error).GetFrames()
+                .Select(Frame => Frame.GetMethod())
+                .FirstOrDefault(Method => Method?.DeclaringType?.Assembly == typeof(RequestCoordinator).Assembly);
+            await Writer.WriteLineAsync(JsonSerializer.Serialize(new
+            {
+                Row.Id, Row.Turn, category = "error", error = nameof(RegexMatchTimeoutException),
+                stage = Site is null ? null : $"{Site.DeclaringType?.Name}.{Site.Name}",
+                timeoutMs = Error.MatchTimeout.TotalMilliseconds, inputLength = Error.Input.Length
+            }, Options));
         }
         catch (Exception Error)
         {

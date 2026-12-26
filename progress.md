@@ -4,6 +4,25 @@ Updated December 25, 2026. See [roadmap.md](roadmap.md) for planned work and [PR
 
 ## Current state
 
+### December 25, 2026 — follow-up and storage review
+
+The new export covers 1,089 text requests, 45 alert responses and 409 runs with
+no transcript. The three previously failed device requests now ask for a complete
+command. A spoken choice can include its room even if the registry omits it.
+Questions about a prior action use the matching confirmation record. Empty
+forecasts and history windows without measurements cannot establish a reading.
+
+The controller keeps frequently used regex patterns in a bounded cache. Five
+local replays of the same 250 inputs produced identical results. The two runs
+with the default cache took 19–21 seconds. The runs with 128 or 256 entries took
+5–6 seconds. The controller uses 128. This measures offline routing and excludes
+live inference and audio. Registry search now splits device names in a single pass.
+
+The Linux container build publishes the application and service probe for the
+target runtime and checks for native ONNX and SQLite libraries. Private local
+replay files are excluded from Docker build contexts. The cleanup retained the
+deployed image, recent rollback versions, databases and application volumes.
+
 ### December 25, 2026 — stored request audit
 
 Compared the [offline request replay](tools/Assister.RequestAudit/README.md) with the previously

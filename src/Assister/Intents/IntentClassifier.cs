@@ -149,6 +149,14 @@ public sealed class IntentClassifier : IIntentEngine
     internal static bool TryDirectionalLightLevel(string Text, out IntentMatch? Level)
     {
         Level = null;
+        var Full = Pattern(Text, @"^(?:make|set|bring) (?<target>(?:[\p{L}'’-]+ ){0,6}(?:lights?|lamps?)) (?:to )?(?:fully bright|full brightness|maximum brightness)$");
+        if (Full.Success)
+        {
+            var Name = Full.Groups["target"].Value;
+            if (!Pattern(Name, @"\b(?:turn|set|dim|switch|and|or|then|not|never|if|unless|when|on|off|except|without|instead|don't|don’t)\b").Success)
+                Level = Slots(DirectIntentKind.SetBrightness, Name, 100);
+            return true;
+        }
         if (Text.StartsWith("dim ", StringComparison.Ordinal))
         {
             // Keep free-form device names and multi-target lists on their existing path.
@@ -177,6 +185,10 @@ public sealed class IntentClassifier : IIntentEngine
             Previous = Text;
             Text = Regex.Replace(Text, @"^(?:can you|could you|would you|will you|please)\s+", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         } while (Text != Previous);
+        // A closing courtesy after an explicit level is not a second instruction.
+        // Leave longer clauses intact for clarification and cancellation checks.
+        Text = Regex.Replace(Text, @"(?<unit>%| percent)[.,!]?\s+(?:thanks|thank you)$", "${unit}",
+            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         if (Text.EndsWith(" please", StringComparison.Ordinal)) { Text = Text[..^7].TrimEnd(','); }
         return Text;
     }

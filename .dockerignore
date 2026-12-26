@@ -1,4 +1,6 @@
 .git
+.codex-local
+.codex-remote-attachments
 **/bin
 **/obj
 .env*

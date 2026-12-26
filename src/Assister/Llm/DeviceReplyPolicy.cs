@@ -50,7 +50,8 @@ internal static class DeviceReplyPolicy
         // from asking for approval before the requested change.
         if (Matches(@"\bwould you like me to (?:turn|set|change|adjust|dim|switch)\b")
             && !Regex.IsMatch(Request, @"^\s*(?:what|where|which|how|is|are|do|did|list|show)\b", Options)
-            && Matches(@"\bi (?:found|can only)\b"))
+            && (Matches(@"\bi (?:found|can only)\b") || MightReferToControl(Request)
+                && Regex.IsMatch(Request, @"\b(?:turn|set|change|adjust|dim|switch)\b", Options)))
             return "ambiguous";
         if (Matches(@"^(?:what|where|when|who|how (?:much|many|long|often)|would you like|(?:do|did) you want|should i|set|turn|switch|dim|adjust)\b")
             && !Matches(@"^what(?:'s on your mind| can i (?:do for|help) you| else)\b"))
@@ -60,6 +61,9 @@ internal static class DeviceReplyPolicy
 
     internal static bool MightReferToControl(string Request) => Regex.IsMatch(Request,
         @"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness|volume)\b|\b(?:set|dim|turn|adjust|change)\b[^.!?]*(?:\d\s*(?:%|percent\b)|\b(?:on|off)\b)", Options);
+
+    internal static bool AsksAboutLastAction(string Request) => Regex.IsMatch(Request.Trim().Replace('’', '\''),
+        @"^(?:why )?was(?:n't)? (?:it|that|the (?:last )?(?:command|action|change)) (?:not )?(?:authori[sz]ed|confirmed|blocked|rejected|successful)[.?!]*$", Options);
 
     internal static bool ClaimsAction(string? Reply, bool IncludeAcknowledgement)
     {
@@ -76,7 +80,7 @@ internal static class DeviceReplyPolicy
             if (Matches(@"\bi(?:'ve| have|'m| am)? (?:just )?(?:set|created|scheduled|changed|cancelled|canceled|updated|deleted|added|removed|rescheduled)\b.*\b(?:reminder|alarm|timer|appointment|event|calendar)\b")
                 || Matches(@"\b(?:reminder|alarm|timer|appointment|event) (?:has been|was) (?:set|created|scheduled|cancelled|canceled|updated|deleted)\b"))
                 return true;
-            if (Matches(@"^(?:(?:ok(?:ay)?|sure|done),? )?(?:i(?:'ve| have|'m| am)? )?(?:just )?(?:set|setting|dimmed|dimming|brightened|brightening|turned|turning|switched|switching|adjusted|adjusting|changed)\b")
+            if (Matches(@"(?:^(?:(?:ok(?:ay)?|sure|done),? )?(?:i(?:'ve| have|'m| am)? )?|(?:[,;:—–-]\s*|\b(?:and|so|then) )i(?:'ve| have|'m| am)? )(?:just )?(?:set|setting|dimmed|dimming|brightened|brightening|turned|turning|switched|switching|adjusted|adjusting|changed)\b")
                 && (Matches(@"\b(?:on|off|brightness|percent|lights?|lamps?|fans?|volume)\b|%") || IncludeAcknowledgement && Matches(@"\b(?:it|them|both)\b")))
                 return true;
             if (Matches(@"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness|volume)\b.*\b(?:has been|have been|is now|are now) (?:set|turned|switched|dimmed|adjusted|on|off)\b"))

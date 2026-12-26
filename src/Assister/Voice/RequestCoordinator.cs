@@ -158,6 +158,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 ? Result("Brightness must be between 0 and 100 percent.", RevisionFailure)
                 : Result("Which lights and final brightness did you mean? Please repeat the full command.", RevisionFailure, "clarification");
         }
+        if (Revision == null && Correction == null && DeviceFollowUp.UnclearLevel(Request.Message) is { } LevelQuestion)
+            return Result(LevelQuestion, "ambiguous", "clarification");
         var ClassifierText = Revision ?? Correction ?? Request.Message;
         var FollowUp = Correction == null && Revision == null
             ? DeviceFollowUp.Bind(Request.Message, DevicePrompt, DeviceContext?.RecentControl(), Cache) : null;
@@ -176,6 +178,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                     "ambiguous", "clarification");
             }
         }
+        if (FollowUp == null && DevicePrompt?.AwaitingStateQuery != true && DeviceFollowUp.NamesDeviceOnly(Request.Message))
+            return Result("What would you like me to do with that device? Please include its name in your request.", "ambiguous", "clarification");
         var CurrentControl = FollowUp?.Command ?? ControlRequest.Parse(ClassifierText, Revision == null ? DevicePrompt : null);
         if (CurrentControl is null && DevicePrompt is { AwaitingStateQuery: true })
         {
@@ -183,16 +187,15 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             var Selected = HomeAssistantEntitySearch.Find(Candidates, Request.Message);
             if (Selected.Length == 1) ClassifierText = "what is the state of " + Selected[0].EntityId;
         }
-        if (CurrentControl is null && DeviceContext?.LastAttempted is { } LastAttempt
-            && System.Text.RegularExpressions.Regex.IsMatch(LanguageParser.Normalize(Request.Message), @"^(?:did you|have you) (?:turn|switch|set|dim|change)\b.*\b(?:them|it|those|these|both)\b"))
+        if (CurrentControl is null && (DeviceReplyPolicy.AsksAboutLastAction(Request.Message)
+            || DeviceContext?.LastAttempted != null && System.Text.RegularExpressions.Regex.IsMatch(
+                LanguageParser.Normalize(Request.Message), @"^(?:did you|have you) (?:turn|switch|set|dim|change)\b.*\b(?:them|it|those|these|both)\b")))
         {
-            if (LastAttempt.Outcome == "rejected") return Result(PreviousRejection ?? "The last device command was blocked.", "failed", "action-receipt");
-            string Names(IEnumerable<string> Ids) => string.Join(" and ", Ids.Select(Id => Cache.Snapshot().Entities.FirstOrDefault(Entity => Entity.EntityId == Id)?.Name ?? Id));
-            var Action = LastAttempt.Action switch { "turn_on" => "turn on", "turn_off" => "turn off", "set_fan_speed" => "set the speed of", _ => "set the brightness of" };
-            var Amount = (LastAttempt.BrightnessPercent ?? LastAttempt.SpeedPercent) is { } Percent ? " to " + Percent + " percent" : "";
-            return Result(LastAttempt.Outcome == "completed" ? "The last confirmed action was to " + Action + " " + Names(LastAttempt.EntityIds) + Amount + "."
-                : "I could not confirm the last command for " + Names(LastAttempt.EntityIds) + ". Please check those devices before trying again.",
-                LastAttempt.Outcome == "completed" ? "succeeded" : "failed", "action-receipt");
+            if (DeviceContext?.LastAttempted?.Outcome == "rejected")
+                return Result(PreviousRejection ?? "The last device command was blocked.", "failed", "action-receipt");
+            return DeviceContext?.DescribeLastAction() is { } Confirmation
+                ? Result(Confirmation, "succeeded", "action-receipt")
+                : Result("I couldn't confirm the last device change. Please check the device before trying again.", "failed", "action-receipt");
         }
         if (DeviceContext != null && CurrentControl is null && ControlRequest.IsSelection(Request.Message)
             && (DevicePrompt != null || LanguageParser.Noun(Request.Message).StartsWith("both", StringComparison.Ordinal)))

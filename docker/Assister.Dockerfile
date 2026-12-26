@@ -2,15 +2,24 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /source
 COPY src/Assister/Assister.csproj src/Assister/
 COPY src/Assister.Contracts/Assister.Contracts.csproj src/Assister.Contracts/
-RUN dotnet restore src/Assister/Assister.csproj
+COPY tools/Assister.ServiceProbe/Assister.ServiceProbe.csproj tools/Assister.ServiceProbe/
+# The SDK and runtime stages target the same Linux platform. Restore the probe
+# and its project references for this runtime so neither output ships other OS assets.
+RUN dotnet restore tools/Assister.ServiceProbe/Assister.ServiceProbe.csproj --use-current-runtime
 COPY src/ src/
 COPY bridge/satellite.proto bridge/
 COPY tones/ tones/
-RUN dotnet publish src/Assister/Assister.csproj -c Release -o /app --no-restore
+ARG SOURCE_REVISION_ID
+RUN dotnet publish src/Assister/Assister.csproj -c Release -o /app --no-restore \
+    --use-current-runtime --no-self-contained -p:SourceRevisionId="$SOURCE_REVISION_ID"
 RUN test -s /app/wwwroot/_framework/blazor.web.js
 COPY tools/Assister.ServiceProbe/ tools/Assister.ServiceProbe/
 COPY tools/Assister.VoiceBench/EndpointBenchmark.cs tools/Assister.VoiceBench/
-RUN dotnet publish tools/Assister.ServiceProbe/Assister.ServiceProbe.csproj -c Release -o /probe
+RUN dotnet publish tools/Assister.ServiceProbe/Assister.ServiceProbe.csproj -c Release -o /probe --no-restore \
+    --use-current-runtime --no-self-contained -p:SourceRevisionId="$SOURCE_REVISION_ID"
+RUN for dir in /app /probe; do \
+        test -s "$dir/libonnxruntime.so" && test -s "$dir/libe_sqlite3.so" && test ! -d "$dir/runtimes" || exit 1; \
+    done
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 USER root

@@ -80,6 +80,7 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("The light in the hall.", "I turned it off, anything else?")]
     [InlineData("The light in the hall.", "I found it. The light has been switched off.")]
     [InlineData("The light in the hall.", "I’ve set it to 20%. Which one did you want?")]
+    [InlineData("What about the bedroom?", "It was authorized — I set both lights to 15 percent.")]
     [InlineData("Not right now.", "I've set a reminder for tomorrow.")]
     [InlineData("Not right now.", "Sure. I scheduled an appointment. Anything else?")]
     public async Task AQuestionOrPreambleDoesNotAuthorizeAClaim(string Request, string Reply)
@@ -99,6 +100,155 @@ public sealed class ModelReplyOutcomeTests
             new("Turn off the hall lamp"), [], default, OnText: (Value, _) => { Spoken.Add(Value); return Task.CompletedTask; }));
         Assert.Empty(Spoken);
         Assert.Equal(1, Model.Calls);
+    }
+
+    [Fact]
+    public async Task ADeviceApprovalPromptIsNotACompletedAction()
+    {
+        var (Result, _) = await AskAsync("I'm going to turn the light off. I want to use the other lights.",
+            "It sounds like you're talking about the other lights. Would you like me to turn them on?");
+        Assert.Equal("ambiguous", Result.Outcome);
+    }
+
+    [Theory]
+    [InlineData("completed", 0, "succeeded")]
+    [InlineData("completed", 10, "failed")]
+    [InlineData("accepted-unconfirmed", 0, "failed")]
+    [InlineData("rejected", 0, "failed")]
+    public async Task AuthorizationQuestionUsesOnlyTheLatestVerifiedReceipt(string Status, int Age, string Outcome)
+    {
+        var Model = new ScriptedModel("Yes, I set both lights to 90 percent.");
+        var Time = DateTimeOffset.UtcNow.AddMinutes(-Age);
+        var Context = new DeviceConversationContext
+        {
+            LastCompleted = new("set_brightness", ["light.desk"], Time, 25)
+                { Devices = [new("light.desk", "Desk Lamp", true, false)] },
+            LastAttempted = new("set_brightness", ["light.desk"], Status, Time, 25)
+        };
+        var Coordinator = new RequestCoordinator(new IntentClassifier(), new HomeAssistantEntityResolver(), new(Model),
+            new HomeAssistantStateCache(), NullLogger<RequestCoordinator>.Instance, Loop(Model));
+        var Result = await Coordinator.ProcessWithHistoryAsync(new("Why was it not authorized?"),
+            [new("assistant", "Done. Both lights are at 90 percent.")], default, DeviceContext: Context);
+        Assert.Equal(Outcome, Result.Outcome);
+        Assert.Equal("action-receipt", Result.HandledBy);
+        Assert.DoesNotContain("90 percent", Result.Response);
+        Assert.Equal(0, Model.Calls);
+        if (Outcome == "succeeded")
+        {
+            Assert.Contains("Desk Lamp", Result.Response);
+            Assert.Contains("25 percent", Result.Response);
+        }
+        else
+        {
+            Assert.DoesNotContain("Desk Lamp", Result.Response);
+        }
+    }
+
+    [Theory]
+    [InlineData("Why was it not authorized?")]
+    [InlineData("Did you turn them off?")]
+    public async Task ASubsetCannotConfirmAnOlderGroupAction(string Message)
+    {
+        var Time = DateTimeOffset.UtcNow;
+        var Context = new DeviceConversationContext
+        {
+            LastCompleted = new("turn_off", ["light.a", "light.b"], Time)
+                { Devices = [new("light.a", "Lamp A", true, false), new("light.b", "Lamp B", true, false)] },
+            LastAttempted = new("turn_off", ["light.a"], "completed", Time)
+        };
+        var Coordinator = new RequestCoordinator(new IntentClassifier(), new HomeAssistantEntityResolver(),
+            new(new ScriptedModel("")), new HomeAssistantStateCache(), NullLogger<RequestCoordinator>.Instance);
+        var Reply = await Coordinator.ProcessWithHistoryAsync(new(Message), [], default, DeviceContext: Context);
+        Assert.Equal("failed", Reply.Outcome);
+        Assert.Equal("action-receipt", Reply.HandledBy);
+        Assert.DoesNotContain("Lamp B", Reply.Response);
+    }
+
+    [Theory]
+    [InlineData("""{"forecast":[]}""", "unavailable")]
+    [InlineData("""{"forecast":[{"datetime":"tomorrow","temperature":null}]}""", "unavailable")]
+    [InlineData("""{"forecast":[{"temperature":0}]}""", "succeeded")]
+    public async Task EmptyForecastCannotSupportAnAnswerButZeroIsValid(string Data, string Expected)
+    {
+        var Model = new ScriptedModel("Tomorrow will be zero degrees.", CallForecast: true);
+        var Spoken = new List<string>();
+        var Result = await Loop(Model, new Forecast(false, Data)).RespondWithOutcomeAsync(new("What's the weather tomorrow?"), [], default,
+            OnText: (Value, _) => { Spoken.Add(Value); return Task.CompletedTask; });
+        Assert.Equal(Expected, Result.Outcome);
+        if (Expected == "unavailable") Assert.Empty(Spoken);
+        else Assert.Equal(Result.Response, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("What's the weather right now?", "ha_get_state", """[{"state":"unavailable"},{"state":"unknown"}]""", "unavailable")]
+    [InlineData("What's the weather right now?", "ha_get_state", """[{"state":"unknown"},{"state":"0"}]""", "succeeded")]
+    [InlineData("What was the weather yesterday?", "ha_get_history", """[{"numeric_samples":0,"sum":0}]""", "unavailable")]
+    [InlineData("What was the weather yesterday?", "ha_get_history", """[{"numeric_samples":3,"maximum":0}]""", "succeeded")]
+    public async Task MissingMeasurementsAreNotReadings(string Request, string Name, string Data, string Expected)
+    {
+        var Model = new ScriptedModel("The reading was zero.", Measurement: Name);
+        var LoopWithSource = Loop(Model, new Source("ha_search", """[{"entity_id":"sensor.weather"}]"""), new Source(Name, Data));
+        var Result = await LoopWithSource.RespondWithOutcomeAsync(new(Request), [], default);
+        Assert.Equal(Expected, Result.Outcome);
+        if (Expected == "unavailable") Assert.DoesNotContain("zero", Result.Response);
+    }
+
+    [Theory]
+    [InlineData("sensor.office", "succeeded")]
+    [InlineData("sensor.kitchen", "unavailable")]
+    public async Task CurrentAndHistoricalAnswersMustUseTheSameSensor(string Sensor, string Outcome)
+    {
+        var Model = new ScriptedModel("It peaked at 75 and is now 70.", Measurement: "ha_get_history", AlsoCurrent: true);
+        var LoopWithSource = Loop(Model,
+            new Source("ha_search", """[{"entity_id":"sensor.office"}]"""),
+            new Source("ha_get_history", """[{"entity_id":"sensor.office","numeric_samples":4,"maximum":75}]"""),
+            new Source("ha_get_state", JsonSerializer.Serialize(new[] { new { entity_id = Sensor, state = "70" } })));
+        var Result = await LoopWithSource.RespondWithOutcomeAsync(
+            new("What's the highest temperature in my office and what is it right now?"), [], default);
+        Assert.Equal(Outcome, Result.Outcome);
+        if (Outcome == "unavailable") Assert.DoesNotContain("75", Result.Response);
+    }
+
+    [Fact]
+    public async Task DatedSolarQuestionsNeedAReading()
+    {
+        var Model = new ScriptedModel("It was 30 kilowatt hours.");
+        var Result = await Loop(Model, new Source("ha_search", "[]"), new Source("ha_get_history", "[]"))
+            .RespondWithOutcomeAsync(new("How much solar power did I get yesterday?"), [], default);
+        Assert.Equal("unavailable", Result.Outcome);
+        Assert.DoesNotContain("30", Result.Response);
+    }
+
+    [Theory]
+    [InlineData("sensor.desk", 2, "unavailable")]
+    [InlineData("sensor.office", 2, "unavailable")]
+    [InlineData("sensor.hall", 0, "unavailable")]
+    [InlineData("sensor.hall", 3, "succeeded")]
+    public async Task RoomComparisonNeedsTwoMeasuredLocations(string Second, int Count, string Outcome)
+    {
+        var Model = new ScriptedModel("The office was warmer.", Measurement: "ha_get_history");
+        var Search = new Source("ha_search", """
+            [{"entity_id":"sensor.desk","name":"Desk","area":"Office"},
+             {"entity_id":"sensor.office","name":"Ceiling","area":"Office"},
+             {"entity_id":"sensor.hall","name":"Hall","area":"Hall"}]
+            """);
+        var Readings = new Source("ha_get_history", JsonSerializer.Serialize(new[] {
+            new { entity_id = "sensor.desk", numeric_samples = 2 },
+            new { entity_id = Second, numeric_samples = Count }
+        }));
+        var Result = await Loop(Model, Search, Readings).RespondWithOutcomeAsync(
+            new("Has the office been warmer than the hall this afternoon?"), [], default);
+        Assert.Equal(Outcome, Result.Outcome);
+        if (Outcome == "unavailable") Assert.DoesNotContain("was warmer", Result.Response);
+    }
+
+    [Fact]
+    public async Task FailedForecastCannotBeReplacedWithAnUnrelatedFollowUp()
+    {
+        var Model = new ScriptedModel("Would you like me to check the weather?", CallForecast: true);
+        var Result = await Loop(Model, new Forecast(true)).RespondWithOutcomeAsync(new("Weather tomorrow?"), [], default);
+        Assert.Equal("unavailable", Result.Outcome);
+        Assert.Contains("forecast", Result.Response);
     }
 
     [Theory]
@@ -154,20 +304,24 @@ public sealed class ModelReplyOutcomeTests
         return new(Model, Registry, new(Registry), new ConfigurationBuilder().Build());
     }
 
-    private sealed class Forecast(bool Fails) : IAssisterTool
+    private sealed class Forecast(bool Fails, string Data = """{"forecast":"Cloudy."}""")
+        : Source("weather_forecast", Fails ? """{"error":"Forecast unavailable."}""" : Data);
+
+    private class Source(string Name, string Data) : IAssisterTool
     {
         public int Calls { get; private set; }
         public bool StateChanging => false;
-        public LlmTool Definition => new(new("weather_forecast", "Forecast",
+        public LlmTool Definition => new(new(Name, "Test provider",
             JsonSerializer.Deserialize<JsonElement>("""{"type":"object","properties":{}}""")));
         public Task<string> ExecuteAsync(JsonElement Arguments, ToolExecutionContext Context, CancellationToken Token)
         {
             Calls++;
-            return Task.FromResult(Fails ? """{"error":"Forecast unavailable."}""" : """{"forecast":"Cloudy."}""");
+            if (Name == "ha_search") Context.ObservedEntities.Add("sensor.weather");
+            return Task.FromResult(Data);
         }
     }
 
-    private sealed class ScriptedModel(string Reply, bool CallForecast = false) : ILanguageModel, IHomeAssistantClient
+    private sealed class ScriptedModel(string Reply, bool CallForecast = false, string? Measurement = null, bool AlsoCurrent = false) : ILanguageModel, IHomeAssistantClient
     {
         public int Calls { get; private set; }
         public Task ControlAsync(HomeAssistantControl Control, CancellationToken Token) => throw new NotSupportedException();
@@ -176,6 +330,10 @@ public sealed class ModelReplyOutcomeTests
             Calls++;
             if (CallForecast && Calls == 1)
                 return Task.FromResult(new LlmResponse(null, [new("forecast", new("weather_forecast", "{}"))], "tool_calls"));
+            if (AlsoCurrent && Calls == 3)
+                return Task.FromResult(new LlmResponse(null, [new("current", new("ha_get_state", "{}"))], "tool_calls"));
+            if (Measurement != null && Calls <= 2)
+                return Task.FromResult(new LlmResponse(null, [new("data-" + Calls, new(Calls == 1 ? "ha_search" : Measurement, "{}"))], "tool_calls"));
             return Task.FromResult(new LlmResponse(Reply, [], "stop"));
         }
         public async IAsyncEnumerable<LlmStreamEvent> StreamAsync(LlmRequest Request, [EnumeratorCancellation] CancellationToken Token)

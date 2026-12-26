@@ -68,3 +68,8 @@ from this tool cannot establish model quality. The replay has no original pendin
 alerts, client attachments, speakers, calendar credentials or physical microphone.
 Commands requiring those inputs need separate checks. The process returns nonzero
 on an unexpected replay exception. Expected differences are left for review.
+
+For a regex timeout the error row includes the application method when available,
+the timeout in milliseconds and the input length. It omits the input and pattern.
+Investigate the affected stage, then replay from a clean store. Retrying only the
+failed turn could reuse state changed before the exception.

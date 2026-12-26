@@ -47,7 +47,12 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
         var Policies = SelectionPolicies?.ToArray() ?? [new BuiltInToolSelectionPolicy()];
         var Selected = Registry.All.Keys.Where(Name => Policies.Any(Policy => Policy.Includes(Name, SelectionContext))).ToHashSet();
         var Tools = Selected.Select(Name => Registry.All[Name].Definition).ToArray();
-        var HistoryNeeded = Home && Regex.IsMatch(Request.Message, @"\b(?:history|historical|yesterday|earlier|afternoon|(?:this|last) (?:morning|evening|night|week|month))\b",
+        var MixedTemperature = Home && Regex.IsMatch(Text,
+            @"\b(?:(?:highest|lowest|maximum|minimum) temperature|how (?:warm|hot|cold) has it been)\b.*\b(?:right now|currently)\b",
+            RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+        var SolarReading = Regex.IsMatch(Text, @"\bsolar (?:power|energy|generation|production)\b",
+            RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+        var HistoryNeeded = MixedTemperature || (Home || SolarReading) && Regex.IsMatch(Request.Message, @"\b(?:history|historical|yesterday|earlier|afternoon|(?:this|last) (?:morning|evening|night|week|month))\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         var RequiredDataTool = !Control && Weather == WeatherRequestKind.Forecast && Selected.Contains("weather_forecast") ? "weather_forecast"
             : !Control && (HistoryNeeded || Weather == WeatherRequestKind.History) && Selected.Contains("ha_get_history") ? "ha_get_history"
@@ -106,6 +111,13 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
         var DataConfirmed = false;
         var DataUnavailable = false;
         var DataAttempts = 0;
+        // A comparison between places needs measurements for both. Keep partial
+        // history across calls, but never count the same source twice.
+        var ComparingRooms = RequiredDataTool == "ha_get_history" && Regex.IsMatch(Text,
+            @"\b(?:warmer|cooler|hotter|colder) than (?:the|my|our) \p{L}", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+        var ComparedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var SensorAreas = new Dictionary<string, string>();
+        var HistoricalSensors = new HashSet<string>();
         var SearchFailed = false;
         var ControlPrecondition = false;
         var SuccessfulSearches = new HashSet<string>();
@@ -223,6 +235,10 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                     throw new ControlNotConfirmedException(Context.CompletedControls.Count == 0 ? null
                         : "The " + Context.Control!.Action.Replace('_', ' ') + " action completed for " + string.Join(", ", Context.CompletedControls)
                             + ", but completion of the remaining targets was not confirmed. Please check them before trying again.");
+                if (ComparingRooms && !DataConfirmed && DataAttempts > 0)
+                    return ("I couldn't get readings for both locations, so I can't compare them.", "unavailable");
+                if (RequiredDataTool == "weather_forecast" && DataUnavailable && !DataConfirmed && Outcome != "unavailable")
+                    return ("I couldn't retrieve the requested forecast.", "unavailable");
                 if (RequiredDataTool is not null && !DataConfirmed && Outcome != "ambiguous" && Outcome != "unavailable")
                     return ("I could not retrieve the requested data. Please try a more specific question.", "unavailable");
                 if (SearchFailed && !ControlConfirmed)
@@ -393,6 +409,9 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                                 || !Entity.TryGetProperty("name", out var Name)) { continue; }
                             var EntityId = Id.GetString()!;
                             EntityNames[EntityId] = Name.GetString()!;
+                            if (ComparingRooms && Entity.TryGetProperty("area", out var Area) && Area.ValueKind == JsonValueKind.String
+                                && !string.IsNullOrWhiteSpace(Area.GetString()))
+                                SensorAreas[EntityId] = Area.GetString()!;
                             if (!EntityId.StartsWith("light.", StringComparison.Ordinal) && !EntityId.StartsWith("switch.", StringComparison.Ordinal) && !EntityId.StartsWith("fan.", StringComparison.Ordinal)) { continue; }
                             if (DeviceContext is not null && SuccessfulSearches.Count == 0) { DeviceContext.References = []; }
                             SuccessfulSearches.Add(EntityId);
@@ -405,9 +424,37 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                 {
                     DataAttempts++;
                     using var DataResult = JsonDocument.Parse(Result);
-                    var Failed = DataResult.RootElement.ValueKind == JsonValueKind.Object && DataResult.RootElement.TryGetProperty("error", out _);
-                    DataConfirmed |= !Failed;
-                    DataUnavailable = Failed && (RequiredDataTool == "weather_forecast" || DataAttempts >= 3);
+                    if (ComparingRooms)
+                    {
+                        if (DataResult.RootElement.ValueKind == JsonValueKind.Array)
+                            foreach (var Row in DataResult.RootElement.EnumerateArray())
+                                if (Row.ValueKind == JsonValueKind.Object && HasReading("ha_get_history", Row)
+                                    && Row.TryGetProperty("entity_id", out var Id) && Id.ValueKind == JsonValueKind.String
+                                    && Id.GetString() is { Length: > 0 } Sensor)
+                                    ComparedSources.Add(SensorAreas.GetValueOrDefault(Sensor, Sensor));
+                        DataConfirmed = ComparedSources.Count >= 2;
+                    }
+                    else if (MixedTemperature && RequiredDataTool is "ha_get_history" or "ha_get_state")
+                    {
+                        // A current value is not evidence of a high or low. Require
+                        // both tools to report readings from the same sensor.
+                        if (DataResult.RootElement.ValueKind == JsonValueKind.Array)
+                            foreach (var Row in DataResult.RootElement.EnumerateArray())
+                            {
+                                if (Row.ValueKind != JsonValueKind.Object || !HasReading(RequiredDataTool, Row)
+                                    || !Row.TryGetProperty("entity_id", out var Id) || Id.ValueKind != JsonValueKind.String
+                                    || Id.GetString() is not { Length: > 0 } Sensor) continue;
+                                if (RequiredDataTool == "ha_get_history") HistoricalSensors.Add(Sensor);
+                                else DataConfirmed |= HistoricalSensors.Contains(Sensor);
+                            }
+                        if (RequiredDataTool == "ha_get_history" && HistoricalSensors.Count > 0)
+                        {
+                            RequiredDataTool = "ha_get_state";
+                            DataAttempts = 0;
+                        }
+                    }
+                    else DataConfirmed |= HasReading(Call.Function.Name, DataResult.RootElement);
+                    DataUnavailable = !DataConfirmed && (RequiredDataTool == "weather_forecast" || DataAttempts >= 3);
                 }
                 Messages.Add(new("tool", Result, ToolCallId: Call.Id));
             }
@@ -421,6 +468,26 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             if (Messages.Sum(Message => Message.Content?.Length ?? 0) > 48000) { return ("I reached the context limit. Please narrow the request.", "unavailable"); }
         }
         return ("I reached the tool limit.", "unavailable");
+    }
+
+    // A provider can return a valid response without any observation. Zero is
+    // a reading; a history window with zero samples has no reading.
+    private static bool HasReading(string Source, JsonElement Result)
+    {
+        static bool Present(JsonElement Value) => Value.ValueKind == JsonValueKind.Number
+            || Value.ValueKind == JsonValueKind.String && Value.GetString()?.Trim().ToLowerInvariant() is not (null or "" or "unknown" or "unavailable" or "none");
+        static bool Field(JsonElement Row, string Name) => Row.TryGetProperty(Name, out var Value) && Present(Value);
+        if (Result.ValueKind == JsonValueKind.Array)
+            return Result.EnumerateArray().Any(Row => HasReading(Source, Row));
+        if (Result.ValueKind != JsonValueKind.Object || Result.TryGetProperty("error", out _)) return false;
+        if (Source == "weather_forecast")
+            return Result.TryGetProperty("forecast", out var Forecast) && (Present(Forecast)
+                || Forecast.ValueKind == JsonValueKind.Array && Forecast.EnumerateArray().Any(Point =>
+                    Point.ValueKind == JsonValueKind.Object && (Field(Point, "condition") || Field(Point, "temperature")
+                        || Field(Point, "templow") || Field(Point, "precipitation_probability"))));
+        if (Source == "ha_get_history" && Result.TryGetProperty("numeric_samples", out var Samples))
+            return Samples.ValueKind == JsonValueKind.Number && Samples.TryGetInt32(out var Count) && Count > 0;
+        return Field(Result, "state") || Field(Result, "value");
     }
 
     private sealed class CheckedSpeech(string Request, Func<string, CancellationToken, Task> OnText)

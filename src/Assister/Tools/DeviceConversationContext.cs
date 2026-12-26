@@ -50,6 +50,27 @@ public sealed class DeviceConversationContext
         LastAttempted is { Outcome: "completed" } && LastCompleted is { Devices.Length: > 0 } Receipt
         && Receipt.CompletedAt >= DateTimeOffset.UtcNow.AddMinutes(-5) ? Receipt : null;
 
+    // The receipt and latest attempt must cover the same devices and level.
+    // A later failed or partial request must not inherit an older confirmation.
+    internal string? DescribeLastAction()
+    {
+        if (RecentControl() is not { } Receipt || LastAttempted is not { } Attempt
+            || Receipt.Action != Attempt.Action || Receipt.BrightnessPercent != Attempt.BrightnessPercent
+            || Receipt.SpeedPercent != Attempt.SpeedPercent || !Receipt.EntityIds.ToHashSet().SetEquals(Attempt.EntityIds)
+            || !Receipt.Devices.Select(Device => Device.EntityId).SequenceEqual(Receipt.EntityIds))
+            return null;
+        var Devices = string.Join(" and ", Receipt.Devices.Select(Device => Device.Name));
+        var Action = Receipt.Action switch
+        {
+            "turn_on" => $"turn on {Devices}",
+            "turn_off" => $"turn off {Devices}",
+            "set_brightness" when Receipt.BrightnessPercent is >= 0 and <= 100 => $"set the brightness of {Devices} to {Receipt.BrightnessPercent} percent",
+            "set_fan_speed" when Receipt.SpeedPercent is >= 0 and <= 100 => $"set the speed of {Devices} to {Receipt.SpeedPercent} percent",
+            _ => null
+        };
+        return Action == null ? null : $"The last confirmed device action was to {Action}.";
+    }
+
     // A choice belongs to exactly the next turn. Even a timer, announcement or
     // unrelated question that returns before device classification consumes it.
     internal DeviceConversationContext? TakeDevicePrompt()

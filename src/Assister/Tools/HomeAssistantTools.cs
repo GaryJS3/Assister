@@ -103,7 +103,7 @@ public sealed class HomeAssistantTool(string Name, HomeAssistantStateCache Cache
             {
                 Conversation.Confirm(Authorized.Action, Snapshot.Entities.Where(Entity => Context.CompletedControls.Contains(Entity.EntityId))
                     .OrderBy(Entity => Entity.EntityId), Brightness, Speed);
-                Conversation.LastAttempted = new(Authorized.Action, Ids, "completed", DateTimeOffset.UtcNow, Brightness, Speed);
+                Conversation.LastAttempted = new(Authorized.Action, Context.CompletedControls.ToArray(), "completed", DateTimeOffset.UtcNow, Brightness, Speed);
             }
             return JsonSerializer.Serialize(new { status = "completed", action = Authorized.Action, entity_ids = Ids, requested_speed_pct = Speed,
                 fan_states = Action == HomeAssistantAction.SetFanSpeed ? Cache.Snapshot().Entities.Where(Entity => Ids.Contains(Entity.EntityId)).Select(Compact).ToArray() : null });

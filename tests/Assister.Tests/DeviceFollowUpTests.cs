@@ -16,6 +16,95 @@ public sealed class DeviceFollowUpTests
     private const string Correct = "Actually, can you set it to 50%?";
 
     [Theory]
+    [InlineData("Set kitchen sink to 10% I have to think, like...")]
+    [InlineData("Can you set the sink light to 10 percent? I was going to say...")]
+    [InlineData("Set it to 10%. If it is dark.")]
+    [InlineData("Set the kitchen lights to 10% and turn off the office lights.")]
+    public async Task UnfinishedLevelCannotConfirmAnEarlierChoiceOrExecuteAnInitialClause(string Message)
+    {
+        var House = new Home();
+        await House.Send("Set the kitchen light to 10%.");
+        Assert.NotNull(House.Context.Pending);
+        var Answer = await House.Send(Message);
+        Assert.Equal("ambiguous", Answer.Outcome);
+        Assert.Equal("clarification", Answer.HandledBy);
+        Assert.Contains("10 percent", Answer.Response);
+        Assert.Contains("?", Answer.Response);
+        Assert.Null(House.Context.Pending);
+        Assert.Empty(House.Context.References);
+        await House.Send("Yes.");
+        await House.Send("Both.");
+        Assert.Empty(House.Calls);
+        Assert.Equal("succeeded", (await House.Send("Set the sink light to 10%.")).Outcome);
+        Assert.Equal(["light.kitchen_sink"], Assert.Single(House.Calls).EntityIds);
+    }
+
+    [Theory]
+    [InlineData("Set the office fan to 30%. Thank you.")]
+    [InlineData("Set the office fan to 30 percent, thanks.")]
+    public void AClosingCourtesyKeepsTheExplicitLevel(string Request)
+    {
+        var Command = new IntentClassifier().Classify(Request);
+        Assert.Equal(DirectIntentKind.SetFanSpeed, Command?.Kind);
+        Assert.Equal(30, Command?.SpeedPercent);
+        Assert.Null(DeviceFollowUp.UnclearLevel(Request));
+        Assert.NotNull(DeviceFollowUp.UnclearLevel(Request + " No."));
+    }
+
+    [Theory]
+    [InlineData("40%. Kitchen lights to 30%.")]
+    [InlineData("40 percent, set the kitchen lights to 30 percent.")]
+    [InlineData("Set them to 40%. Kitchen lights to 30%.")]
+    public async Task ConflictingLevelsRequireOneExplicitNewCommand(string Message)
+    {
+        var House = new Home();
+        await House.Send("Set the kitchen lights to 10.");
+        var Question = await House.Send(Message);
+        Assert.Equal("ambiguous", Question.Outcome);
+        Assert.Equal("clarification", Question.HandledBy);
+        Assert.Contains("40 percent", Question.Response);
+        Assert.Contains("30 percent", Question.Response);
+        Assert.False(House.Context.CanCorrectLevel);
+        Assert.Null(House.Context.Pending);
+        await House.Send("Actually, 30 percent.");
+        Assert.Equal(10, Assert.Single(House.Calls).BrightnessPercent);
+        await House.Send("Set kitchen lights to 30%.");
+        Assert.Equal([10, 30], House.Calls.Select(Call => Call.BrightnessPercent));
+        Assert.Equal(["light.kitchen_main", "light.kitchen_sink"], House.Calls.Last().EntityIds.Order());
+    }
+
+    [Theory]
+    [InlineData("The Game Room TV.")]
+    [InlineData("The kitchen sink light.")]
+    [InlineData("My bedroom lamp.")]
+    [InlineData("No, the office light.")]
+    public async Task ADeviceNameAfterFailedControlRequiresANewAction(string Name)
+    {
+        var House = new Home();
+        House.AddSwitch("Game Room TV");
+        Assert.Equal("not-found", (await House.Send("Turn off the Den TV.")).Outcome);
+        var Question = await House.Send(Name);
+        Assert.Equal("ambiguous", Question.Outcome);
+        Assert.Equal("clarification", Question.HandledBy);
+        Assert.Contains("What would you like", Question.Response);
+        Assert.Null(House.Context.Pending);
+        Assert.Empty(House.Context.References);
+        await House.Send("Yes.");
+        await House.Send("Turn it off.");
+        Assert.Empty(House.Calls);
+    }
+
+    [Fact]
+    public async Task ExplicitSwitchCommandStillUsesTheNamedOutlet()
+    {
+        var House = new Home();
+        House.AddSwitch("Game Room TV");
+        var Answer = await House.Send("Turn off the Game Room TV.");
+        Assert.Equal("succeeded", Answer.Outcome);
+        Assert.Equal(["switch.plug"], Assert.Single(House.Calls).EntityIds);
+    }
+
+    [Theory]
     [InlineData("No, thank you.", "acknowledgement")]
     [InlineData("No thanks!", "acknowledgement")]
     [InlineData("Can you set the one reminder I have to 947 every night instead? No.", "clarification")]
@@ -172,6 +261,7 @@ public sealed class DeviceFollowUpTests
     [InlineData("Set kitchen light to 100%.", "Main lights.", "light.kitchen_main", 100)]
     [InlineData("Set kitchen light to 1%.", "Main lights.", "light.kitchen_main", 1)]
     [InlineData("Set kitchen light to 15.", "Main light.", "light.kitchen_main", 15)]
+    [InlineData("Set bedroom lights to 5%.", "Master Bedroom White Light.", "light.bedroom_white", 5)]
     public async Task ShortUniqueReplyChoosesOnlyAnOfferedDeviceAndKeepsTheRequestedLevel(
         string Command, string Reply, string Id, int? Percent)
     {
@@ -183,6 +273,29 @@ public sealed class DeviceFollowUpTests
         Assert.Equal([Id], Call.EntityIds);
         Assert.Equal(Percent, Call.BrightnessPercent);
         Assert.Equal(Percent == null ? HomeAssistantAction.TurnOn : HomeAssistantAction.SetBrightness, Call.Action);
+    }
+
+    [Fact]
+    public async Task RoomPrefixAndSingularReplyCanSelectTheSameOfferedLight()
+    {
+        var House = new Home();
+        House.RenameLight("light.kitchen_main", "Kitchen Main Lights");
+        Assert.Equal("ambiguous", (await House.Send("Set kitchen light to 15.")).Outcome);
+        Assert.Equal("succeeded", (await House.Send("Main light.")).Outcome);
+        var Call = Assert.Single(House.Calls);
+        Assert.Equal(["light.kitchen_main"], Call.EntityIds);
+        Assert.Equal(15, Call.BrightnessPercent);
+    }
+
+    [Fact]
+    public async Task FullyBrightUsesTheResolvedLightsEvenIfTheEntityIdHasAnOldRoomName()
+    {
+        var House = new Home();
+        var Reply = await House.Send("Could you make Living Room Lights fully bright?");
+        Assert.Equal("succeeded", Reply.Outcome);
+        var Call = Assert.Single(House.Calls);
+        Assert.Equal(["light.kitchen_living_room"], Call.EntityIds);
+        Assert.Equal(100, Call.BrightnessPercent);
     }
 
     [Fact]
@@ -253,7 +366,7 @@ public sealed class DeviceFollowUpTests
         if (Situation == "model search") House.Context.OfferedPair = null;
         if (Situation == "changed references") Array.Reverse(House.Context.References);
         if (Situation == "expired") House.Context.UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-6);
-        if (Situation == "renamed") House.RenameWhiteLight("light.office_fan_white");
+        if (Situation == "renamed") House.RenameLight("light.office_fan_white");
         Assert.Equal("ambiguous", (await House.Send("The first one.")).Outcome);
         Assert.Empty(House.Calls);
     }
@@ -280,7 +393,7 @@ public sealed class DeviceFollowUpTests
     {
         var House = new Home();
         await House.Send("Turn on the light.");
-        House.RenameWhiteLight();
+        House.RenameLight();
         await House.Send("White light.");
         Assert.Empty(House.Calls);
     }
@@ -329,11 +442,16 @@ public sealed class DeviceFollowUpTests
         }
 
         public void AddKitchenLight() => Load(true);
+        public void AddSwitch(string Name) => Cache.ApplyEvent(JsonSerializer.SerializeToElement(new
+        {
+            entity_id = "switch.plug",
+            new_state = new { entity_id = "switch.plug", state = "on", attributes = new { friendly_name = Name } }
+        }));
         public void ReorderLights() => Load(false, Reverse: true);
-        public void RenameWhiteLight(string Id = "light.bedroom_white") => Cache.ApplyEvent(JsonSerializer.SerializeToElement(new
+        public void RenameLight(string Id = "light.bedroom_white", string Name = "Desk") => Cache.ApplyEvent(JsonSerializer.SerializeToElement(new
         {
             entity_id = Id,
-            new_state = new { entity_id = Id, state = "on", attributes = new { friendly_name = "Desk" } }
+            new_state = new { entity_id = Id, state = "on", attributes = new { friendly_name = Name, supported_color_modes = new[] { "brightness" } } }
         }));
 
         private void Load(bool AddLight, bool Reverse = false)

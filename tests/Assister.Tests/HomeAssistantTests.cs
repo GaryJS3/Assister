@@ -10,6 +10,16 @@ public sealed class HomeAssistantTests
     private static JsonElement Json(string Text) => JsonSerializer.Deserialize<JsonElement>(Text);
 
     [Fact]
+    public void RegistryWordSearchPreservesNamesOrderAndDomainAliases()
+    {
+        Assert.Empty(HomeAssistantEntitySearch.Words("...The — a, in/of!"));
+        Assert.Equal(["light", "office", "fan", "2", "switch", "sensor"],
+            HomeAssistantEntitySearch.Words("Light.Office_fan_2 — The Lamps in Office, Switches Of A Fan, Sensors, Lights"));
+        Assert.Equal(["r2d2", "hall", "light", "3"],
+            HomeAssistantEntitySearch.Words("R2D2/Hall-Lamp 3" + new string('.', 1024)));
+    }
+
+    [Fact]
     public void CacheJoinsAreasAndRetainsStaleStatesWithUpdatesAndRemoval()
     {
         var Cache = new HomeAssistantStateCache();

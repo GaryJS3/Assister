@@ -68,10 +68,23 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
                 // The controller checks the corresponding IDs and pending action.
                 var Offered = " " + LiveSessionRules.Normalize(Answer) + " ";
                 var Choice = Regex.Replace(Words, @"^(?:the |please )| please$", "", RegexOptions.NonBacktracking);
-                if (Choice.Length > 0 && Choice.Split(' ').Length <= 6 &&
-                    (Offered.Contains(" " + Choice + " ", StringComparison.Ordinal) ||
-                     Choice.EndsWith(" light", StringComparison.Ordinal) && Offered.Contains(" " + Choice + "s ", StringComparison.Ordinal)))
-                    return "clarification-option";
+                bool WasOffered(string Name) => Offered.Contains(" " + Name + " ", StringComparison.Ordinal)
+                    || Name.EndsWith(" light", StringComparison.Ordinal) && Offered.Contains(" " + Name + "s ", StringComparison.Ordinal);
+                var Parts = Choice.Split(' ');
+                if (Choice.Length > 0 && Parts.Length <= 6)
+                {
+                    if (WasOffered(Choice)) return "clarification-option";
+                    // A registry can omit the room in "Yellow Light or White Light".
+                    // Admit "Office White Light" only when the question named Office.
+                    var Asked = " " + LiveSessionRules.Normalize(Question) + " ";
+                    for (var Index = 1; Index <= Parts.Length - 2 && Index <= 4; Index++)
+                    {
+                        var Prefix = " " + string.Join(' ', Parts[..Index]) + " ";
+                        if (Parts[^1] == "light" && (Asked.Contains(Prefix + "light ") || Asked.Contains(Prefix + "lights "))
+                            && WasOffered(string.Join(' ', Parts[Index..])))
+                            return "clarification-option";
+                    }
+                }
                 var Pair = Regex.Match(Choice, @"^both (?:the )?(?<room>[\p{L}\p{N}]+(?: [\p{L}\p{N}]+){0,3}) lights$", RegexOptions.NonBacktracking);
                 if (Pair.Success && Offered.Split(" " + Pair.Groups["room"].Value + " ", StringSplitOptions.None).Length >= 3 &&
                     Matches(Offered, @"\blight\b.*\blight\b"))
@@ -86,6 +99,7 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
 
         if (DeviceTopic)
         {
+            if (DeviceReplyPolicy.AsksAboutLastAction(Text)) return "related-question";
             if (Matches(Words, @"^(actually |no |please )?((can|could|would) you )?((set|make|change|dim|adjust|bring|turn) ((it|them|those|both|the lights|the brightness|the speed) )?)?(to |at )?\d{1,3} percent( instead| please)?$") ||
                 Matches(Words, @"^((can|could|would) you )?(send|set|make|adjust) .{1,40} to \d{1,3} percent instead$"))
                 return "level-correction";

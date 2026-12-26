@@ -39,6 +39,19 @@ public sealed class LiveVoiceTests
     }
 
     [Theory]
+    [InlineData("Office White Light.", "clarification-option")]
+    [InlineData("Kitchen White Light.", null)]
+    [InlineData("Office Blue Light.", null)]
+    [InlineData("Office White Light and the TV.", null)]
+    public void RoomPrefixMustComeFromTheQuestionAndNameFromTheAnswer(string Reply, string? Expected)
+    {
+        var Last = LiveFollowUp.From("Set Office Light to 100.",
+            new("Which device do you mean: Yellow Light or White Light?", null,
+                "direct-intent", Guid.NewGuid(), "ambiguous", [], null, 0), false);
+        Assert.Equal(Expected, Last.Relevant(Reply));
+    }
+
+    [Theory]
     [InlineData("The white light please.", "clarification-option")]
     [InlineData("Both office lights.", "clarification-option")]
     [InlineData("Yellow.", "clarification-option")]
@@ -69,6 +82,7 @@ public sealed class LiveVoiceTests
     [InlineData("Actually, make them 50%.", true)]
     [InlineData("Can you send the matri to 50% instead?", true)]
     [InlineData("What about the other one?", true)]
+    [InlineData("Why was it not authorized?", true)]
     [InlineData("Did you remember to feed the dogs?", false)]
     [InlineData("What are we having for dinner?", false)]
     [InlineData("Turn on the kitchen lights", false)]
