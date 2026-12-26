@@ -13,13 +13,22 @@ public static class ReminderRequestPolicy
 
     public static bool Alarm(string Text) => Match(Text, @"\balarm\b").Success;
 
+    private static Match FindClock(string Text)
+    {
+        // A time after "to" is a replacement only in an explicit edit. A
+        // reminder's message may itself contain a number after "to".
+        var Found = Match(Text, @"(?:^(?:please )?(?:edit|change|move|update|reschedule|adjust) [^.!?]{1,160}\breminder to (?=\d{1,2}:\d{2}\b)|\b(?:at|for) )" +
+            @"(?<hour>\d{1,2})(?::(?<minute>\d{2}))?(?:\s*(?<period>[ap])\.?\s*m)?\b(?!:\d)");
+        return Found;
+    }
+
     public static (int Hour, int Minute)? Clock(string Text)
     {
-        var Found = Match(Text, @"\b(?:at|for) (?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<period>am|pm)?\b");
+        var Found = FindClock(Text);
         if (!Found.Success) return null;
         var Hour = int.Parse(Found.Groups["hour"].Value, CultureInfo.InvariantCulture);
         var Minute = Found.Groups["minute"].Success ? int.Parse(Found.Groups["minute"].Value, CultureInfo.InvariantCulture) : 0;
-        if (Found.Groups["period"].Success) Hour = Hour % 12 + (Found.Groups["period"].Value.Equals("pm", StringComparison.OrdinalIgnoreCase) ? 12 : 0);
+        if (Found.Groups["period"].Success) Hour = Hour % 12 + (Found.Groups["period"].Value.Equals("p", StringComparison.OrdinalIgnoreCase) ? 12 : 0);
         return (Hour, Minute);
     }
 
@@ -37,9 +46,9 @@ public static class ReminderRequestPolicy
 
     public static string? ValidateTime(string Text)
     {
-        if (Match(Text, @"\bin\b").Success && !Match(Text, @"\b(?:at|for) \d").Success)
+        var Clock = FindClock(Text);
+        if (!Clock.Success && Match(Text, @"\bin\b").Success)
             return Relative(Text, DateTimeOffset.UnixEpoch) is not null ? null : "Please give one relative duration between one second and 365 days, such as in 90 minutes.";
-        var Clock = Match(Text, @"\b(?:at|for) (?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<period>am|pm)?\b");
         if (!Clock.Success) return "What time should I remind you? Include AM or PM, or use a 24-hour time.";
         var Hour = int.Parse(Clock.Groups["hour"].Value, CultureInfo.InvariantCulture);
         var Minute = Clock.Groups["minute"].Success ? int.Parse(Clock.Groups["minute"].Value, CultureInfo.InvariantCulture) : 0;

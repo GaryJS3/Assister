@@ -1,0 +1,184 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Assister.Contracts;
+using Assister.Intents;
+using Assister.Llm;
+using Assister.Modules.HomeAssistant;
+using Assister.Tools;
+using Assister.Voice;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Assister.Tests;
+
+public sealed class ModelReplyOutcomeTests
+{
+    [Theory]
+    [InlineData("I found two lights. Which one should I set to 20%?")]
+    [InlineData("Desk or floor lamp?")]
+    [InlineData("I need a time for that reminder.")]
+    [InlineData("I need to know which lamp you mean.")]
+    [InlineData("Please specify the room and device.")]
+    [InlineData("I’m not sure what you mean by that.")]
+    [InlineData("I don't know what present you're referring to. Is there something I can help you with?")]
+    [InlineData("I need to clarify what 'red' refers to.")]
+    [InlineData("Could you clarify what you meant? I can help with lights.")]
+    [InlineData("What would you like me to do with them?")]
+    [InlineData("I found the lamp. Would you like me to turn it on?")]
+    [InlineData("Which switch did you mean?")]
+    [InlineData("Do you mean the reading lamp or the overhead light?")]
+    [InlineData("Could you repeat that?")]
+    public async Task MissingInformationIsReportedAsClarification(string Reply)
+    {
+        var (Result, Spoken) = await AskAsync("The lamp, please.", Reply);
+        Assert.Equal("ambiguous", Result.Outcome);
+        Assert.Equal("clarification", Result.HandledBy);
+        Assert.Equal(Reply, Result.Response);
+        Assert.Equal(Reply, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("I couldn't retrieve the forecast. Would you like me to try again?", "unavailable")]
+    [InlineData("I’m sorry, but I can’t access the weather station right now.", "unavailable")]
+    [InlineData("Hourly forecasts are unavailable.", "unavailable")]
+    [InlineData("I'm unable to reach the provider.", "unavailable")]
+    [InlineData("I could not verify the readings.", "unavailable")]
+    [InlineData("I don't have a reminder tool available right now, so I can't cancel anything.", "unavailable")]
+    [InlineData("There's no connected speaker available to adjust.", "unavailable")]
+    [InlineData("I'm sorry, but I can't help with that.", "unmatched")]
+    [InlineData("I cannot do that.", "unmatched")]
+    [InlineData("", "unavailable")]
+    public async Task ARefusalOrUnavailableAnswerIsNotSuccess(string Reply, string Expected)
+    {
+        var (Result, _) = await AskAsync("Can you help me with this?", Reply);
+        Assert.Equal(Expected, Result.Outcome);
+        Assert.NotEmpty(Result.Response);
+    }
+
+    [Theory]
+    [InlineData("What's the forecast?", "Tomorrow will be sunny. Would you like the hourly breakdown?")]
+    [InlineData("List the hall lights.", "I found two lights. Would you like me to turn them on?")]
+    [InlineData("Tell me something.", "Saturn has rings. Want to hear more?")]
+    [InlineData("Hello", "Hello! How can I help you?")]
+    [InlineData("What is the opposite of unfinished?", "Done.")]
+    [InlineData("How bright is the light?", "The brightness is set to 20 percent.")]
+    [InlineData("Tell me a recipe.", "I don't have a recipe tool, but here's a simple chicken soup recipe.")]
+    public async Task UsefulAnswersAndOptionalFollowUpsKeepSuccess(string Request, string Reply)
+    {
+        var (Result, Spoken) = await AskAsync(Request, Reply);
+        Assert.Equal("succeeded", Result.Outcome);
+        Assert.Equal(Reply, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("The light in the hall.", "Okay. Done. Anything else?")]
+    [InlineData("The light in the hall.", "Done, anything else?")]
+    [InlineData("The light in the hall.", "I turned it off, anything else?")]
+    [InlineData("The light in the hall.", "I found it. The light has been switched off.")]
+    [InlineData("The light in the hall.", "I’ve set it to 20%. Which one did you want?")]
+    [InlineData("Not right now.", "I've set a reminder for tomorrow.")]
+    [InlineData("Not right now.", "Sure. I scheduled an appointment. Anything else?")]
+    public async Task AQuestionOrPreambleDoesNotAuthorizeAClaim(string Request, string Reply)
+    {
+        var (Result, Spoken) = await AskAsync(Request, Reply);
+        Assert.Equal("failed", Result.Outcome);
+        Assert.Contains("couldn't confirm", Result.Response);
+        Assert.Empty(Spoken);
+    }
+
+    [Fact]
+    public async Task AQuestionCannotBypassTheExplicitCommandGuard()
+    {
+        var Model = new ScriptedModel("Done. Anything else?");
+        var Spoken = new List<string>();
+        await Assert.ThrowsAsync<ControlNotConfirmedException>(() => Loop(Model).RespondWithOutcomeAsync(
+            new("Turn off the hall lamp"), [], default, OnText: (Value, _) => { Spoken.Add(Value); return Task.CompletedTask; }));
+        Assert.Empty(Spoken);
+        Assert.Equal(1, Model.Calls);
+    }
+
+    [Theory]
+    [InlineData("What location should I check?", "ambiguous")]
+    [InlineData("Tomorrow will be sunny.", "unavailable")]
+    public async Task ARequiredSourceAllowsClarificationButNotAnInventedAnswer(string Reply, string Expected)
+    {
+        var LoopWithSource = Loop(new ScriptedModel(Reply), new Forecast(false));
+        var Result = await LoopWithSource.RespondWithOutcomeAsync(new("What's the weather tomorrow?"), [], default);
+        Assert.Equal(Expected, Result.Outcome);
+        if (Expected == "unavailable") Assert.DoesNotContain("sunny", Result.Response);
+    }
+
+    [Fact]
+    public async Task AProviderErrorCannotStreamAnInventedForecast()
+    {
+        var Model = new ScriptedModel("Tomorrow will be sunny.", CallForecast: true);
+        var Source = new Forecast(true);
+        var Spoken = new List<string>();
+        var Result = await Loop(Model, Source).RespondWithOutcomeAsync(new("What's the weather tomorrow?"), [], default,
+            OnText: (Value, _) => { Spoken.Add(Value); return Task.CompletedTask; });
+        Assert.Equal("unavailable", Result.Outcome);
+        Assert.Empty(Spoken);
+        Assert.DoesNotContain("sunny", Result.Response);
+        Assert.Equal(1, Source.Calls);
+    }
+
+    [Fact]
+    public async Task AnApprovedReadDoesNotConfirmAnActionInTheStreamingRound()
+    {
+        var Model = new ScriptedModel("I turned off the lights. Anything else?", CallForecast: true);
+        var Spoken = new List<string>();
+        await Assert.ThrowsAsync<ControlNotConfirmedException>(() => Loop(Model, new Forecast(false)).RespondWithOutcomeAsync(
+            new("What's the weather tomorrow?"), [], default, OnText: (Value, _) => { Spoken.Add(Value); return Task.CompletedTask; }));
+        Assert.Empty(Spoken);
+    }
+
+    private static async Task<(RequestResult Result, List<string> Spoken)> AskAsync(string Request, string Reply)
+    {
+        var Model = new ScriptedModel(Reply);
+        var Coordinator = new RequestCoordinator(new IntentClassifier(), new HomeAssistantEntityResolver(), new(Model),
+            new HomeAssistantStateCache(), NullLogger<RequestCoordinator>.Instance, Loop(Model));
+        var Spoken = new List<string>();
+        var Result = await Coordinator.ProcessWithHistoryAsync(new(Request), [], default,
+            OnText: (Value, _) => { Spoken.Add(Value); return Task.CompletedTask; });
+        Assert.Equal(1, Model.Calls);
+        return (Result, Spoken);
+    }
+
+    private static ToolLoop Loop(ScriptedModel Model, params IAssisterTool[] Tools)
+    {
+        var Registry = new ToolRegistry(Tools);
+        return new(Model, Registry, new(Registry), new ConfigurationBuilder().Build());
+    }
+
+    private sealed class Forecast(bool Fails) : IAssisterTool
+    {
+        public int Calls { get; private set; }
+        public bool StateChanging => false;
+        public LlmTool Definition => new(new("weather_forecast", "Forecast",
+            JsonSerializer.Deserialize<JsonElement>("""{"type":"object","properties":{}}""")));
+        public Task<string> ExecuteAsync(JsonElement Arguments, ToolExecutionContext Context, CancellationToken Token)
+        {
+            Calls++;
+            return Task.FromResult(Fails ? """{"error":"Forecast unavailable."}""" : """{"forecast":"Cloudy."}""");
+        }
+    }
+
+    private sealed class ScriptedModel(string Reply, bool CallForecast = false) : ILanguageModel, IHomeAssistantClient
+    {
+        public int Calls { get; private set; }
+        public Task ControlAsync(HomeAssistantControl Control, CancellationToken Token) => throw new NotSupportedException();
+        public Task<LlmResponse> CompleteAsync(LlmRequest Request, CancellationToken Token)
+        {
+            Calls++;
+            if (CallForecast && Calls == 1)
+                return Task.FromResult(new LlmResponse(null, [new("forecast", new("weather_forecast", "{}"))], "tool_calls"));
+            return Task.FromResult(new LlmResponse(Reply, [], "stop"));
+        }
+        public async IAsyncEnumerable<LlmStreamEvent> StreamAsync(LlmRequest Request, [EnumeratorCancellation] CancellationToken Token)
+        {
+            var Response = await CompleteAsync(Request, Token);
+            foreach (var Character in Response.Content ?? "") yield return new(TextDelta: Character.ToString());
+            yield return new(Completed: Response);
+        }
+    }
+}

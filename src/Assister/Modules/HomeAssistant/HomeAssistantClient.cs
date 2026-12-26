@@ -89,7 +89,11 @@ public sealed class HomeAssistantClient(IConfiguration Configuration, HomeAssist
                         await RebuildCacheAsync(Connection, Refresh.Token);
                         ScheduledRefresh = Task.Delay(TimeSpan.FromMinutes(15), Clock ?? TimeProvider.System, StoppingToken);
                     }
-                    await RefreshRegistriesAsync(Connection, Refresh.Token);
+                    if (RegistryRefreshNeeded)
+                    {
+                        await RefreshRegistriesAsync(Connection, Refresh.Token);
+                        Cache.SetStale(false);
+                    }
                 }
             }
             catch (OperationCanceledException) when (StoppingToken.IsCancellationRequested) { break; }
@@ -232,6 +236,8 @@ public sealed class HomeAssistantClient(IConfiguration Configuration, HomeAssist
         var EventType = Event.GetProperty("event_type").GetString();
         if (RegistryEvents.Contains(EventType))
         {
+            // The old area assignment can no longer authorize writes during a registry refresh.
+            Cache.SetStale(true);
             RegistryRefreshNeeded = true;
             return;
         }

@@ -15,6 +15,44 @@ namespace Assister.IntegrationTests;
 public sealed class IntentWorkbenchTests
 {
     [Fact]
+    public async Task MovingASwitchIntoMdfInvalidatesPowerPlansAndKeepsStateReadable()
+    {
+        await using var Factory = new TestApplication();
+        using var Http = Factory.CreateClient();
+        var Cache = Factory.Services.GetRequiredService<HomeAssistantStateCache>();
+        Cache.ApplyEvent(JsonSerializer.SerializeToElement(new
+        {
+            entity_id = "switch.rack",
+            new_state = new { entity_id = "switch.rack", state = "on", attributes = new { friendly_name = "Rack switch" } }
+        }));
+        const string Command = "turn off the rack switch";
+        var Before = await InspectAsync(Http, Command);
+        Assert.True(Before.CanExecute);
+        Assert.Equal(["switch.rack"], Before.EntityIds);
+
+        Cache.UpdateRegistries(JsonSerializer.SerializeToElement(new[] { new { entity_id = "switch.rack", device_id = "pdu" } }),
+            JsonSerializer.SerializeToElement(new[] { new { id = "pdu", area_id = "mdf" } }),
+            JsonSerializer.SerializeToElement(new[] { new { area_id = "mdf", name = "MDF" } }));
+        var Blocked = await InspectAsync(Http, Command);
+        Assert.Equal("blocked", Blocked.Outcome);
+        Assert.False(Blocked.CanExecute);
+        Assert.Equal("blocked", (await InspectAsync(Http, "turn on the MDF switches")).Outcome);
+        foreach (var Plan in new[] { Before, Blocked })
+        {
+            using var Execute = await Http.PostAsJsonAsync("/api/intents/execute", new IntentExecuteRequest(Command, null, Plan.Fingerprint));
+            Assert.Equal(HttpStatusCode.Conflict, Execute.StatusCode);
+        }
+
+        var Read = await InspectAsync(Http, "is the rack switch on");
+        Assert.True(Read.CanExecute);
+        Assert.False(Read.StateChanging);
+        Assert.Equal(["switch.rack"], Read.EntityIds);
+        Assert.NotNull(Read.Response);
+        Assert.Contains("is on", Read.Response);
+        Assert.Empty(Factory.Actions.Calls);
+    }
+
+    [Fact]
     public async Task LegacyDefinitionsUpgradeOnceAndActionsExposeTheirOwningIntegration()
     {
         await using var Factory = new TestApplication();
@@ -167,9 +205,9 @@ public sealed class IntentWorkbenchTests
                 ["Assister:DataPath"] = DataPath ?? Path.Combine(Path.GetTempPath(), "assister-intents", Guid.NewGuid().ToString()),
                 ["HomeAssistant:Url"] = "", ["LanguageModel:BaseUrl"] = "http://127.0.0.1:1/v1"
             }));
-            Builder.ConfigureServices(Services =>
+            Builder.ConfigureServices((Context, Services) =>
             {
-                var Cache = new HomeAssistantStateCache();
+                var Cache = new HomeAssistantStateCache(Context.Configuration);
                 Cache.Load(JsonSerializer.Deserialize<JsonElement>("""[{"entity_id":"light.desk","state":"on","attributes":{"friendly_name":"Desk light","brightness":255,"supported_color_modes":["brightness"]}}]"""),
                     JsonSerializer.Deserialize<JsonElement>("{}"), JsonSerializer.Deserialize<JsonElement>("[]"), JsonSerializer.Deserialize<JsonElement>("[]"), JsonSerializer.Deserialize<JsonElement>("[]"));
                 Cache.SetStale(false);

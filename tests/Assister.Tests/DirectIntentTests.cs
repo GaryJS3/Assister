@@ -9,6 +9,53 @@ namespace Assister.Tests;
 
 public sealed class DirectIntentTests
 {
+    private static (RequestCoordinator Coordinator, FakeHomeAssistant Actions) CreateSwitchCoordinator()
+    {
+        var (Cache, Config) = SwitchTestHome.Create();
+        var Fake = new FakeHomeAssistant();
+        return (new(new IntentClassifier(), new HomeAssistantEntityResolver(), new(Fake, Cache), Cache,
+            NullLogger<RequestCoordinator>.Instance, Configuration: Config), Fake);
+    }
+
+    [Theory]
+    [InlineData("turn off the MDF switches", "office")]
+    [InlineData("turn on the switches", "mdf")]
+    [InlineData("turn off the server plug", "office")]
+    [InlineData("turn on switch.ipmi_server_2_chassis", "office")]
+    [InlineData("turn off the office monitor and network outlet", "office")]
+    public async Task ReadOnlyTargetsBlockTheWholeDirectCommand(string Text, string Area)
+    {
+        var (Coordinator, Fake) = CreateSwitchCoordinator();
+        var Result = await Coordinator.ProcessAsync(new(Text, Area: Area), default);
+        Assert.Equal("blocked", Result.Outcome);
+        Assert.Contains("read-only", Result.Response, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(Fake.Calls);
+    }
+
+    [Fact]
+    public async Task ReadingProtectedStateDoesNotAuthorizeAFollowUpChange()
+    {
+        var (Coordinator, Fake) = CreateSwitchCoordinator();
+        var Context = new Assister.Tools.DeviceConversationContext();
+        var Reading = await Coordinator.ProcessWithHistoryAsync(new("Is the rack outlet on?"), [], default, DeviceContext: Context);
+        Assert.Equal("succeeded", Reading.Outcome);
+        Assert.Equal("switch.rack", Assert.Single(Context.References).EntityId);
+        var Change = await Coordinator.ProcessWithHistoryAsync(new("Turn it off"), [], default, DeviceContext: Context);
+        Assert.Equal("blocked", Change.Outcome);
+        var Why = await Coordinator.ProcessWithHistoryAsync(new("Why not?"), [], default, DeviceContext: Context);
+        Assert.Equal(Change.Response, Why.Response);
+        Assert.Empty(Fake.Calls);
+    }
+
+    [Fact]
+    public async Task ReadOnlySatelliteAreaDoesNotBlockAnExplicitOfficeTarget()
+    {
+        var (Coordinator, Fake) = CreateSwitchCoordinator();
+        var Result = await Coordinator.ProcessAsync(new("turn off the office switches", Area: "mdf"), default);
+        Assert.Equal("succeeded", Result.Outcome);
+        Assert.Equal("switch.monitor", Assert.Single(Assert.Single(Fake.Calls).EntityIds));
+    }
+
     [Theory]
     [InlineData("Turn kitchen lights to 30%.", 30)]
     [InlineData("set kitchen lights to 10", 10)]

@@ -40,6 +40,9 @@ try
     if (Snapshot.Rooms != null)
         foreach (var Room in Snapshot.Rooms)
             Builder.Configuration["Briefings:Rooms:" + Room.Key] = Room.Value;
+    foreach (var (Name, Values) in new[] { ("ReadOnlyAreas", Snapshot.ReadOnlyAreas), ("ReadOnlyEntities", Snapshot.ReadOnlyEntities) })
+        for (var Index = 0; Index < (Values?.Length ?? 0); Index++)
+            Builder.Configuration[$"HomeAssistant:{Name}:{Index}"] = Values![Index];
     Builder.Configuration["HomeAssistant:Url"] = "http://snapshot.invalid/";
     Builder.Configuration["HomeAssistant:Token"] = "offline";
     Builder.Logging.ClearProviders();
@@ -142,7 +145,7 @@ internal sealed record Recorded(string Id, long? Turn, string? Conv, string? Dev
 internal sealed record Fixture(JsonElement States, JsonElement Entities, JsonElement Devices, JsonElement Areas,
     string TimeZone = "America/New_York", string? OutdoorTemperature = null, string? SolarGeneration = null,
     string? RoomTemperature = null, IntentDefinition[]? Overrides = null, JsonElement History = default,
-    Dictionary<string, string>? Rooms = null);
+    Dictionary<string, string>? Rooms = null, string[]? ReadOnlyAreas = null, string[]? ReadOnlyEntities = null);
 
 // The only outgoing operations supported by this process are writes into the
 // disposable store and the specified output file. A model handoff is evidence

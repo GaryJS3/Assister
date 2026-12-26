@@ -67,6 +67,9 @@ public sealed class HomeAssistantTool(string Name, HomeAssistantStateCache Cache
             if (Authorized is null || Arguments.GetProperty("action").GetString() != Authorized.Action)
                 return "{\"error\":\"This action is not authorized by the current request.\",\"code\":\"control_not_authorized\"}";
             var Allowed = Authorized.Resolve(Snapshot, Context.ControlConversation, Context.Request.Area);
+            // A model may issue one tool call per device. Check the entire requested set first.
+            static string Blocked(string Reason) => JsonSerializer.Serialize(new { error = Reason, code = "control_blocked" });
+            if (Cache.Controls.Inspect(Snapshot, Allowed).BlockReason is { } Reason) return Blocked(Reason);
             var Plural = ControlRequest.IsReference(Authorized.Target) || Authorized.Target.Contains(" and ", StringComparison.Ordinal)
                 || System.Text.RegularExpressions.Regex.IsMatch(Authorized.Target, @"\b(?:both|all|lights|switches)\b");
             if (Allowed.Length == 0 || !Plural && Allowed.Length > 1 || Entities.Any(Entity => !Allowed.Any(Item => Item.EntityId == Entity.EntityId)))
@@ -93,7 +96,8 @@ public sealed class HomeAssistantTool(string Name, HomeAssistantStateCache Cache
             foreach (var Id in Ids) { Context.AttemptedControls.Add(Id); }
             if (Context.Conversation is { } Active)
                 Active.LastAttempted = new(Authorized.Action, Ids, "unconfirmed", DateTimeOffset.UtcNow, Brightness, Speed);
-            await Actions.ControlAsync(new(Action, Ids, Brightness, Speed), CancellationToken);
+            try { await Actions.ControlAsync(new(Action, Ids, Brightness, Speed), CancellationToken); }
+            catch (HomeAssistantControlBlockedException Error) { return Blocked(Error.Message); }
             foreach (var Id in Ids) { Context.CompletedControls.Add(Id); }
             if (Context.Conversation is { } Conversation)
             {

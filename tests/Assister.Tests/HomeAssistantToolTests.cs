@@ -8,6 +8,47 @@ namespace Assister.Tests;
 
 public sealed class HomeAssistantToolTests
 {
+    [Theory]
+    [InlineData("turn off the MDF switches", "switch.rack", "turn_off")]
+    [InlineData("turn on the chassis power", "switch.ipmi_server_2_chassis", "turn_on")]
+    [InlineData("turn off the office monitor and rack outlet", "switch.monitor", "turn_off")]
+    public async Task ModelCannotControlReadOnlySwitchesOrSplitAMixedRequest(string Message, string Selected, string Action)
+    {
+        var (Cache, Config) = SwitchTestHome.Create();
+        var Actions = new RecordingActions();
+        using var Http = new HttpClient();
+        var Context = new ToolExecutionContext(new(Message), [Selected]);
+        var Tool = new HomeAssistantTool("ha_control", Cache, Actions, Http, Config);
+        var Result = Json(await Tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { entity_id = Selected, action = Action }), Context, default));
+
+        Assert.Equal("control_blocked", Result.GetProperty("code").GetString());
+        Assert.Empty(Actions.Calls);
+        Assert.Empty(Context.AttemptedControls);
+        Assert.Empty(Context.CompletedControls);
+    }
+
+    [Fact]
+    public async Task ReadOnlyAreaStillSupportsDiscoveryStateAndPowerStatistics()
+    {
+        var (Cache, Config) = SwitchTestHome.Create();
+        var Actions = new RecordingActions();
+        using var Http = new HttpClient(new HistoryHandler("""
+            [[{"entity_id":"sensor.rack_power","state":"100","last_changed":"2026-01-01T01:00:00Z"},
+              {"state":"200","last_changed":"2026-01-01T02:00:00Z"}]]
+            """));
+        var Context = new ToolExecutionContext(new("Is the rack outlet on and how much power did it use?"), []);
+        HomeAssistantTool Tool(string Name) => new(Name, Cache, Actions, Http, Config);
+        var Found = Json(await Tool("ha_search").ExecuteAsync(Json("""{"query":"rack","area":"mdf"}"""), Context, default));
+        Assert.Equal(2, Found.GetArrayLength());
+        var State = Json(await Tool("ha_get_state").ExecuteAsync(Json("""{"entity_ids":["switch.rack"]}"""), Context, default));
+        Assert.Equal("on", State[0].GetProperty("state").GetString());
+        var History = Json(await Tool("ha_get_history").ExecuteAsync(Json("""
+            {"entity_ids":["sensor.rack_power"],"start":"2026-01-01T00:00:00Z","end":"2026-01-02T00:00:00Z"}
+            """), Context, default));
+        Assert.Equal(150, History[0].GetProperty("sample_mean").GetDouble());
+        Assert.Empty(Actions.Calls);
+    }
+
     private static HomeAssistantStateCache SolarCache(string DailyState = "27.6")
     {
         var States = Enumerable.Range(0, 12).Select(Index => new
@@ -251,5 +292,40 @@ public sealed class HomeAssistantToolTests
             Calls.Add(Control);
             return Task.CompletedTask;
         }
+    }
+}
+
+internal static class SwitchTestHome
+{
+    public static (HomeAssistantStateCache Cache, IConfiguration Configuration) Create()
+    {
+        var Config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["HomeAssistant:Url"] = "http://ha/",
+            ["HomeAssistant:ReadOnlyAreas:0"] = "mdf",
+            ["HomeAssistant:ReadOnlyEntities:0"] = "switch.ipmi_server_2_chassis"
+        }).Build();
+        var Cache = new HomeAssistantStateCache(Config);
+        static JsonElement Json(string Text) => JsonSerializer.Deserialize<JsonElement>(Text);
+        Cache.Load(Json("""
+            [
+              {"entity_id":"switch.rack","state":"on","attributes":{"friendly_name":"Rack Outlet"}},
+              {"entity_id":"sensor.rack_power","state":"100","attributes":{"friendly_name":"Rack Power","unit_of_measurement":"W"}},
+              {"entity_id":"switch.network","state":"on","attributes":{"friendly_name":"Network Outlet"}},
+              {"entity_id":"switch.ipmi_server_2_chassis","state":"off","attributes":{"friendly_name":"Chassis Power"}},
+              {"entity_id":"switch.monitor","state":"on","attributes":{"friendly_name":"Office Monitor"}}
+            ]
+            """), Json("{}"), Json("""
+            [
+              {"entity_id":"switch.rack","device_id":"strip","aliases":["Server Plug"]},
+              {"entity_id":"sensor.rack_power","device_id":"strip"},
+              {"entity_id":"switch.network","area_id":"mdf"},
+              {"entity_id":"switch.ipmi_server_2_chassis"},
+              {"entity_id":"switch.monitor","area_id":"office"}
+            ]
+            """), Json("""[{"id":"strip","area_id":"mdf"}]"""),
+            Json("""[{"area_id":"mdf","name":"MDF"},{"area_id":"office","name":"Office"}]"""));
+        Cache.SetStale(false);
+        return (Cache, Config);
     }
 }

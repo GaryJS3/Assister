@@ -1,5 +1,34 @@
 # Device discovery and conversational controls
 
+## Read-only Home Assistant targets
+
+Assister checks the destination of each control. The defaults in
+[`appsettings.json`](../src/Assister/appsettings.json) protect the MDF area and
+`switch.ipmi_server_2_chassis`, which has no area. Other switches keep their
+existing permissions. An Office speaker cannot turn off an MDF outlet, and a
+speaker in MDF can still control the Office.
+
+- `HomeAssistant:ReadOnlyAreas` accepts area IDs or exact display names. Prefer
+  stable IDs such as `mdf`. The entity area takes precedence over its device
+  area, which can come from a parent device.
+- `HomeAssistant:ReadOnlyEntities` accepts full entity IDs. Use it for equipment
+  outside a protected room. Review these entries after any ID changes.
+- Both lists use case-insensitive matching and are read at startup. To extend
+  the defaults through environment variables, use the next array index, e.g.
+  `HomeAssistant__ReadOnlyEntities__1`. Setting index 0 replaces the first rule.
+
+Search, state, and numeric history stay available. On/off, brightness and fan
+speed controls check the entire target set and nested group members before any
+write. A protected target blocks the whole batch. This applies to Assister
+only. Other Home Assistant clients and automations retain their own permissions.
+Assister pauses writes when it receives a registry change until Home Assistant
+has supplied the updated entity, device and area lists.
+
+To verify without operating hardware, use `POST /api/intents/inspect` with
+`{"text":"turn off the MDF switches"}`. Expect `blocked` and `canExecute=false`.
+An explicit state query for the same available outlet should return `ready`.
+Also check an allowed switch after any area or policy edit.
+
 ## October 4 audit
 
 | Observed request | Evidence | Cause |
@@ -64,6 +93,26 @@ Receipts include action, IDs, brightness, time and outcome. Questions such as `D
 change them?` use these records and describe the last operation, without asserting that
 state stayed unchanged afterward. An unconfirmed recent attempt is not replaced by an
 older success.
+
+Short names must match one of the offered devices uniquely. An ordinal such as
+`the first one` requires a two-device choice that Assister itself presented in
+that order. A spoken room reversal must match the full set of lights in the room
+and the last confirmed action. A bare `both` after setting two lights preserves
+the pair for a brightness correction without sending another command.
+
+Assister saves the conversation with the previous choice cleared before it
+dispatches a follow-up. The current turn can still use the choice in memory.
+If delivery fails, the next turn cannot repeat the action using that choice.
+
+## Reporting outcomes
+
+When the model asks for missing details, the request records `ambiguous`.
+An optional question after a useful answer can still count as `succeeded`.
+If a required measurement or forecast is missing, the response records
+`unavailable`. A search alone cannot verify a historical reading. The speech
+path checks for unsupported completion claims before reading them aloud.
+Device changes require a confirmed control result. A later `yes` can acknowledge
+the receipt without issuing the same command again.
 
 Regression tests cover the audited transcripts, null attributes, helpers, missing areas,
 action replay, wrong actions/targets, batches, partial completion, duplicate attempts,

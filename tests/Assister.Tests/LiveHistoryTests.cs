@@ -1,6 +1,8 @@
 using Assister.Contracts;
 using Assister.Diagnostics;
 using Assister.Voice;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Net.Http.Json;
 using System.Text.Json;
 
 namespace Assister.Tests;
@@ -10,6 +12,26 @@ public sealed class LiveHistoryTests
     private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     private static readonly DateTimeOffset Now = new(2026, 12, 23, 6, 0, 0, TimeSpan.Zero);
     private const string Question = "What was the highest outdoor temperature yesterday?";
+
+    [Fact]
+    public async Task MissingEvidenceCannotLeaveAStageReportingSuccess()
+    {
+        using var Http = new HttpClient(new MissingEvidence()) { BaseAddress = new("https://example.invalid/") };
+        var Coordinator = new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance,
+            new(Zone, "sensor.outdoor", null));
+        var Answer = await Coordinator.ProcessAsync(new(Question, "office", "office"), default);
+        Assert.Equal("unavailable", Answer.Outcome);
+        Assert.Equal(Answer.Response, Answer.SpokenResponse);
+        Assert.DoesNotContain("85", Answer.Response);
+    }
+
+    private sealed class MissingEvidence : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage Request, CancellationToken Token) =>
+            Task.FromResult(Request.Method == HttpMethod.Get ? new HttpResponseMessage(System.Net.HttpStatusCode.NotFound)
+                : new HttpResponseMessage { Content = JsonContent.Create(new RequestResult("85 degrees.", Guid.NewGuid(),
+                    "language-model", Guid.NewGuid(), "succeeded", [], null, 0)) });
+    }
 
     [Theory]
     [InlineData("What's the temperature in the office right now?", "sensor.room")]

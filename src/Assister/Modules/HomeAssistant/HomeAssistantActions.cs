@@ -42,6 +42,9 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
 
         var Targets = Control.EntityIds.Select(Id => Snapshot.Entities.SingleOrDefault(Entity => Entity.EntityId == Id)
             ?? throw new InvalidOperationException("The control target no longer exists.")).ToArray();
+        // Recheck the current registry at the last write boundary, even for previously approved plans.
+        var (ConfirmationIds, BlockReason) = Cache.Controls.Inspect(Snapshot, Targets);
+        if (BlockReason is not null) throw new HomeAssistantControlBlockedException(BlockReason);
         var Domain = Targets[0].Domain;
         if (Domain is not ("light" or "switch" or "fan") || Targets.Any(Entity => Entity.Domain != Domain || Entity.IsUnavailable))
         {
@@ -71,25 +74,6 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
             Data["brightness_pct"] = Control.BrightnessPercent.Value;
         }
 
-        var ConfirmationIds = Control.EntityIds.ToHashSet();
-        void IncludeMembers(HomeAssistantEntity Entity)
-        {
-            if (!Entity.State.GetProperty("attributes").TryGetProperty("entity_id", out var Members)
-                || Members.ValueKind != JsonValueKind.Array) { return; }
-            foreach (var Member in Members.EnumerateArray())
-            {
-                var Id = Member.GetString() ?? throw new InvalidOperationException("Invalid light group member.");
-                if (ConfirmationIds.Add(Id))
-                {
-                    if (ConfirmationIds.Count > 64) { throw new InvalidOperationException("The light group is too large to confirm."); }
-                    var Child = Snapshot.Entities.SingleOrDefault(Item => Item.EntityId == Id && Item.Domain == Domain)
-                        ?? throw new InvalidOperationException("The light group member is unavailable.");
-                    IncludeMembers(Child);
-                }
-            }
-        }
-        foreach (var Target in Targets) { IncludeMembers(Target); }
-
         // Some integrations store a percentage while powered off. Confirm power
         // first, without cycling running fans or powering up a zero-speed target.
         if (Control.Action == HomeAssistantAction.SetFanSpeed && Control.SpeedPercent > 0)
@@ -100,6 +84,13 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
             {
                 await ControlAsync(new(HomeAssistantAction.TurnOn, Off), CancellationToken);
                 Trace.Detail("poweredOn", Off);
+                // A registry update may have arrived while waiting for the power readback.
+                var Current = Cache.Snapshot();
+                var Fans = Current.Entities.Where(Item => Control.EntityIds.Contains(Item.EntityId)).ToArray();
+                if (Current.IsStale || Fans.Length != Targets.Length)
+                    throw new InvalidOperationException("The fan targets could not be verified after power-on.");
+                (ConfirmationIds, BlockReason) = Cache.Controls.Inspect(Current, Fans);
+                if (BlockReason is not null) throw new HomeAssistantControlBlockedException(BlockReason);
             }
         }
 

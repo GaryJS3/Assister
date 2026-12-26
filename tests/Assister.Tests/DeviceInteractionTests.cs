@@ -17,6 +17,27 @@ namespace Assister.Tests;
 
 public sealed class DeviceInteractionTests
 {
+    [Fact]
+    public async Task ReadOnlyControlStopsTheToolLoopBeforeItCanClaimSuccess()
+    {
+        var (Cache, Config) = SwitchTestHome.Create();
+        var Actions = new RecordingActions();
+        using var Http = new HttpClient();
+        var Registry = new ToolRegistry(new[] { "ha_search", "ha_control" }
+            .Select(Name => new HomeAssistantTool(Name, Cache, Actions, Http, Config)));
+        var Model = new FakeModel();
+        Model.Responses.Enqueue(new(null, [Call("search", "ha_search", """{"query":"rack outlet"}""")], "tool_calls"));
+        Model.Responses.Enqueue(new(null, [Call("control", "ha_control", """{"entity_id":"switch.rack","action":"turn_off"}""")], "tool_calls"));
+        Model.Responses.Enqueue(new("Done.", [], "stop"));
+        var Loop = new ToolLoop(Model, Registry, new(Registry), Config);
+        var Error = await Assert.ThrowsAsync<ControlNotConfirmedException>(() =>
+            Loop.RespondAsync(new("Turn off the rack outlet"), [], default));
+        Assert.True(Error.Rejected);
+        Assert.Contains("read-only", Error.Response);
+        Assert.Equal(2, Model.Requests.Count);
+        Assert.Empty(Actions.Calls);
+    }
+
     private static void LoadAuditedKitchen(Fixture App)
     {
         App.Cache.Load(Json("""
@@ -43,7 +64,8 @@ public sealed class DeviceInteractionTests
         App.Model.Responses.Enqueue(new(null, [Call("interpret", "interpret_device_request", """{"action":"turn_off","target":"kitchen lights"}""")], "tool_calls"));
         if (!FailingReply) App.Model.Responses.Enqueue(new("Turned off both kitchen lights.", [], "stop"));
         // An empty response queue throws InvalidOperationException on the post-control model call.
-        var Result = await App.Send("Hey Jarvis, set kitchen lights to off.");
+        // Preserve coverage of the model-only interpretation and post-control failure path.
+        var Result = await App.Send("Hey Jarvis, I need the kitchen lights off.");
         Assert.Equal("succeeded", Result.Outcome);
         Assert.DoesNotContain("unavailable", Result.Response);
         Assert.Equal("required", App.Model.Requests.Last().ToolChoice);
@@ -58,6 +80,8 @@ public sealed class DeviceInteractionTests
 
     [Theory]
     [InlineData("Hey Jarvis, turn off all kitchen lights.")]
+    [InlineData("Hey Jarvis, set kitchen lights to off.")]
+    [InlineData("Turn off the kitchen lights. All of them.")]
     [InlineData("turn off all the kitchen lights")]
     [InlineData("turn off all of the kitchen lights")]
     [InlineData("turn off both kitchen lights")]
@@ -550,6 +574,23 @@ public sealed class DeviceInteractionTests
     }
 
     [Fact]
+    public async Task InterruptedDeliveryCannotReplayAConsumedChoice()
+    {
+        await using var App = await Fixture.Create();
+        var Question = await App.Send("Turn off the office light");
+        Assert.Equal("ambiguous", Question.Outcome);
+        await Assert.ThrowsAsync<IOException>(() => App.Coordinator.ProcessStreamingAsync(
+            new("The first one", "test", ConversationId: Question.ConversationId),
+            (_, _) => throw new IOException("Disconnected during delivery"), default));
+        Assert.Single(App.Actions.Calls);
+        App.Database.ChangeTracker.Clear();
+        App.RecreateCoordinator();
+        var Retry = await App.Send("The first one", Question.ConversationId);
+        Assert.Equal("ambiguous", Retry.Outcome);
+        Assert.Single(App.Actions.Calls);
+    }
+
+    [Fact]
     public async Task ExplicitPendingCommandCanSelectBothButInformationQuestionConsumesIt()
     {
         await using var App = await Fixture.Create();
@@ -776,7 +817,7 @@ public sealed class DeviceInteractionTests
         public RecordingActions Actions { get; } = new();
         public FakeModel Model { get; } = new();
         public ToolLoop Loop = null!;
-        private ConversationCoordinator Coordinator = null!;
+        public ConversationCoordinator Coordinator { get; private set; } = null!;
         private readonly ConversationLocks Locks = new();
         private readonly HttpClient Http = new();
         private readonly IConfiguration Configuration = new ConfigurationBuilder().Build();

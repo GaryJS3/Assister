@@ -137,8 +137,6 @@ public sealed class HomeAssistantTests
         Fake.Messages.Enqueue(Json("""{"type":"event","event":{"event_type":"state_changed","data":{"entity_id":"light.desk","new_state":{"entity_id":"light.desk","state":"on","attributes":{}}}}}"""));
         // An edit while refresh replies are being received requires another refresh.
         Fake.Messages.Enqueue(JsonSerializer.SerializeToElement(new { type = "event", @event = new { event_type = EventType, data = new { } } }));
-        Registries(13, "Study");
-        Registries(16, "Living Room");
         var Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["HomeAssistant:Url"] = "http://localhost:8123/",
@@ -149,7 +147,12 @@ public sealed class HomeAssistantTests
         using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
-            while (Cache.Snapshot().Entities.SingleOrDefault()?.AreaName != "Living Room")
+            while (Cache.Status().StateEventCount == 0) await Task.Delay(10, Deadline.Token);
+            Assert.True(Cache.Snapshot().IsStale);
+            Assert.Equal("Office", Assert.Single(Cache.Snapshot().Entities).AreaName);
+            Registries(13, "Study");
+            Registries(16, "Living Room");
+            while (Cache.Snapshot().IsStale || Cache.Snapshot().Entities.SingleOrDefault()?.AreaName != "Living Room")
             {
                 await Task.Delay(10, Deadline.Token);
             }

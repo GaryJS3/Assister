@@ -210,7 +210,9 @@ public sealed class LiveAssistantCoordinator(HttpClient Http, ILogger<LiveAssist
         }
         Log.LogInformation("Office history run={Run} statistic={Statistic} verified={Verified}",
             Result.RunId, History.Statistic, Spoken != null);
-        return Result with { SpokenResponse = Spoken ?? "I couldn't verify that measurement for yesterday." };
+        const string Missing = "I couldn't verify that measurement for yesterday.";
+        return Spoken == null ? Result with { Outcome = "unavailable", Response = Missing, SpokenResponse = Missing }
+            : Result with { SpokenResponse = Spoken };
     }
 
     public async Task<RequestResult> ProcessStreamingAsync(UserRequest Request,

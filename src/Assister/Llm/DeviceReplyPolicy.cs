@@ -7,20 +7,77 @@ internal static class DeviceReplyPolicy
 {
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
 
-    internal static bool MightReferToControl(string Request) => Regex.IsMatch(Request,
-        @"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness)\b|\b(?:set|dim|turn|adjust|change)\b[^.!?]*\d\s*(?:%|percent\b)", Options);
+    // A question can also be a greeting or an optional next step after an answer.
+    // Look for the missing input or choice, not just a terminal question mark.
+    internal static string Outcome(string Reply, string Request)
+    {
+        var Text = Reply.Trim().Replace('’', '\'');
+        if (Text.Length == 0) return "unavailable";
+        bool Matches(string Pattern) => Regex.IsMatch(Text, Pattern, Options);
+        if (Matches(@"\bi(?:'m| am) not sure (?:what|who|where|when|which|how|if|i|you)\b")
+            || Matches(@"\bi (?:didn't|did not|don't|do not) (?:understand|catch|follow)\b")
+            || Matches(@"\b(?:could|can|would) you (?:please )?(?:clarify|rephrase|specify|repeat|say that again|tell me (?:what|which|where|when)|give me (?:a (?:bit|little) )?more (?:context|detail))\b")
+            || Matches(@"\bplease (?:clarify|rephrase|specify|repeat|choose|select|provide (?:a|the|more|your)|tell me (?:what|which|when|where))\b")
+            || Matches(@"\bi (?:still )?need to know (?:what|which|when|where|how|the)\b")
+            || Matches(@"\bi (?:need to clarify|don't know|do not know) (?:what|which|who|where|when)\b[^.!?]*(?:referr?ing to|refers to|you mean|you want)\b")
+            || Matches(@"\bi (?:still )?need (?:a |the |more |some |your )?(?:time|date|location|name|room|device|context|details?|information)\b")
+            || Matches(@"\b(?:which (?:one|of|should|would|do|did|[a-z]+ (?:do|did|should|would|or))|(?:did|do) you mean|are you (?:asking|referring))\b[^?]*\?"))
+            return "ambiguous";
 
-    internal static bool ClaimsAction(string? Reply)
+        const string Opening = @"^(?:(?:i'm |i am )?sorry[,!.\s]+(?:but )?)?";
+        if (Matches(Opening + @"i (?:can't|cannot|can not|am unable to) (?:(?:help|assist) (?:you )?with (?:that|this)|do that|comply)\b"))
+            return "unmatched";
+
+        if (Matches(Opening + @"(?:i (?:can't|cannot|can not|couldn't|could not|was unable to|am unable to|failed to)|i'm unable to)\b")
+            || Matches(Opening + @"i (?:don't|do not) have (?:access|(?:any |the |that )?(?:information|data|permission))\b")
+            || Matches(Opening + @"i (?:don't|do not) have [^.!?]+\btool(?:s| calls)? available\b")
+            || Matches(Opening + @"there(?:'s| is| are) no [^.!?]+\bavailable to (?:adjust|control|set|turn|change|switch)\b")
+            || Matches(Opening + @"[^.!?]*\b(?:unavailable|not available|could not be retrieved|timed out|failed to respond)\b"))
+            return "unavailable";
+
+        if (!Text.Contains('?')) return "succeeded";
+        if (Matches(@"^[^.!?]+\bor\b[^.!?]+\?")
+            || Matches(@"(?:^|[.!—]\s+)(?:which\b|what (?:time|date|day|room|device|setting|level|percentage|should|did you (?:mean|have in mind))\b|what would you like (?:me )?to (?:do with|set|name|call|change|turn)\b)")
+            || Matches(@"\bwould you like (?:me )?to [^?]+ instead\?")
+            || Matches(@"\bi (?:don't|do not) (?:see|have) [^?]+\b(?:would you like|could you|what .+ where)\b"))
+            return "ambiguous";
+
+        // An optional action offered after answering a state/list query is different
+        // from asking for approval before the requested change.
+        if (Matches(@"\bwould you like me to (?:turn|set|change|adjust|dim|switch)\b")
+            && !Regex.IsMatch(Request, @"^\s*(?:what|where|which|how|is|are|do|did|list|show)\b", Options)
+            && Matches(@"\bi (?:found|can only)\b"))
+            return "ambiguous";
+        if (Matches(@"^(?:what|where|when|who|how (?:much|many|long|often)|would you like|(?:do|did) you want|should i|set|turn|switch|dim|adjust)\b")
+            && !Matches(@"^what(?:'s on your mind| can i (?:do for|help) you| else)\b"))
+            return "ambiguous";
+        return "succeeded";
+    }
+
+    internal static bool MightReferToControl(string Request) => Regex.IsMatch(Request,
+        @"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness|volume)\b|\b(?:set|dim|turn|adjust|change)\b[^.!?]*(?:\d\s*(?:%|percent\b)|\b(?:on|off)\b)", Options);
+
+    internal static bool ClaimsAction(string? Reply, bool IncludeAcknowledgement)
     {
         if (string.IsNullOrWhiteSpace(Reply)) return false;
-        // Inspect the first sentence independently so a follow-up question cannot
-        // turn an unsupported confirmation into a clarification.
-        var Text = Reply.Trim();
-        var End = Text.IndexOfAny(['.', '!', '?']);
-        if (End >= 0 && Text[End] == '?') return false;
-        var First = End < 0 ? Text : Text[..End].TrimEnd();
-        return Regex.IsMatch(First, @"^(?:done|all set|completed|consider it done)$", Options)
-            || Regex.IsMatch(First,
-                @"^(?:(?:ok(?:ay)?|sure|done),? )?(?:i(?:'ve|’ve| have|'m|’m| am)? )?(?:set|setting|dimmed|dimming|brightened|brightening|turned|turning|switched|switching|adjusted|adjusting)\b.*(?:\b(?:on|off|brightness|percent)\b|%)$", Options);
+        // A follow-up question cannot turn an unsupported confirmation into a
+        // clarification. Check each statement, including claims after a preamble.
+        foreach (var Sentence in Regex.Split(Reply.Replace('’', '\''), @"(?<=[.!?])\s+|\n+", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+        {
+            var Text = Sentence.Trim().Trim('*').TrimEnd('.', '!');
+            bool Matches(string Pattern) => Regex.IsMatch(Text, Pattern, Options);
+            if (IncludeAcknowledgement && Matches(@"^(?:(?:ok(?:ay)?|sure),? )?(?:done|all set|completed|consider it done)(?:$|[,!])"))
+                return true;
+            if (Text.EndsWith('?') && !Matches(@"^(?:(?:ok(?:ay)?|sure),? )?i(?:'ve| have|'m| am)? (?:just )?(?:set|turned|switched|adjusted|scheduled|created)\b")) continue;
+            if (Matches(@"\bi(?:'ve| have|'m| am)? (?:just )?(?:set|created|scheduled|changed|cancelled|canceled|updated|deleted|added|removed|rescheduled)\b.*\b(?:reminder|alarm|timer|appointment|event|calendar)\b")
+                || Matches(@"\b(?:reminder|alarm|timer|appointment|event) (?:has been|was) (?:set|created|scheduled|cancelled|canceled|updated|deleted)\b"))
+                return true;
+            if (Matches(@"^(?:(?:ok(?:ay)?|sure|done),? )?(?:i(?:'ve| have|'m| am)? )?(?:just )?(?:set|setting|dimmed|dimming|brightened|brightening|turned|turning|switched|switching|adjusted|adjusting|changed)\b")
+                && (Matches(@"\b(?:on|off|brightness|percent|lights?|lamps?|fans?|volume)\b|%") || IncludeAcknowledgement && Matches(@"\b(?:it|them|both)\b")))
+                return true;
+            if (Matches(@"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness|volume)\b.*\b(?:has been|have been|is now|are now) (?:set|turned|switched|dimmed|adjusted|on|off)\b"))
+                return true;
+        }
+        return false;
     }
 }

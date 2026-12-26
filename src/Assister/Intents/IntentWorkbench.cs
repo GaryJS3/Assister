@@ -52,12 +52,15 @@ public sealed class IntentWorkbench(IIntentEngine Engine, IntentStore Store, Int
             {
                 var Snapshot = Cache.Snapshot();
                 Resolution = Resolver.Resolve(Match.Intent, Request.Area, Snapshot);
+                var BlockReason = Changing ? Cache.Controls.Inspect(Snapshot, Resolution.Entities).BlockReason : null;
                 Outcome = Snapshot.IsStale ? "unavailable" : Resolution.Entities.Count == 0
                     ? Resolution.Alternatives.Count > 0 ? "ambiguous" : "not-found"
+                    : BlockReason is not null ? "blocked"
                     : Match.Intent.Kind != DirectIntentKind.QueryTracker && Resolution.Entities.Any(Entity => Entity.IsUnavailable) ? "unavailable"
                     : Match.Intent.Kind == DirectIntentKind.SetBrightness && Resolution.Entities.Any(Entity => !Entity.SupportsBrightness) ? "unsupported" : Match.Intent.Kind == DirectIntentKind.SetFanSpeed && Resolution.Entities.Any(Entity => !Entity.SupportsFanSpeed) ? "unsupported" : "ready";
                 Reason = Outcome switch
                 {
+                    "blocked" => BlockReason!,
                     "unavailable" => "Home Assistant or the resolved device is unavailable.", "ambiguous" => "The device target needs clarification.",
                     "not-found" => "No matching device was found in the requested area.", "unsupported" => "The device does not support the requested percentage control.",
                     _ => "The resolved action is ready. No command has been sent."

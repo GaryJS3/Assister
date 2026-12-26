@@ -40,6 +40,8 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
             return new($"{Entity.Name} is {Value}{(Unit is null ? "" : " " + Unit)}.", "succeeded");
         }
 
+        if (Cache is not null && Cache.Controls.Inspect(Cache.Snapshot(), Entities).BlockReason is { } Reason)
+            return new(Reason, "blocked");
         if (Intent.Kind == DirectIntentKind.SetBrightness && Entities.Any(Entity => !Entity.SupportsBrightness))
         {
             return new("One of those lights does not support brightness control.", "unsupported");
@@ -57,7 +59,11 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
         {
             return new("That fan does not support percentage speed control.", "unsupported");
         }
-        await HomeAssistant.ControlAsync(new(Action, Entities.Select(Entity => Entity.EntityId).ToArray(), Intent.BrightnessPercent, Intent.SpeedPercent), CancellationToken);
+        try
+        {
+            await HomeAssistant.ControlAsync(new(Action, Entities.Select(Entity => Entity.EntityId).ToArray(), Intent.BrightnessPercent, Intent.SpeedPercent), CancellationToken);
+        }
+        catch (HomeAssistantControlBlockedException Error) { return new(Error.Message, "blocked"); }
         if (Intent.Kind == DirectIntentKind.SetFanSpeed)
         {
             var Confirmed = Cache?.Snapshot().Entities.Where(Entity => Entities.Any(Target => Target.EntityId == Entity.EntityId)).ToArray();

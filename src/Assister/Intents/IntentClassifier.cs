@@ -92,7 +92,12 @@ public sealed class IntentClassifier : IIntentEngine
             return Slots(DirectIntentKind.SetBrightness, Target, int.Parse(Match.Groups["percent"].Value));
         }
 
-        Match = Pattern(Text, @"^turn (?<target>.+) (?<power>on|off)$");
+        // A repeated quantifier can emphasize a complete room command. Keep the
+        // named group intact, and never consume another clause or a singular target.
+        Match = Pattern(Text, @"^(?:turn (?<power>on|off) (?<target>[\p{L}\d'’-]+(?: [\p{L}\d'’-]+){0,4} lights)[.,] all of them|set (?<target>[\p{L}\d'’-]+(?: [\p{L}\d'’-]+){0,4} lights) to (?<power>on|off))$");
+        if (Match.Success && Pattern(Match.Groups["target"].Value, @"\b(?:and|or|then|not|never|if|unless|when|except|without|instead|turn|set|switch|on|off|don't)\b").Success)
+            return null;
+        if (!Match.Success) { Match = Pattern(Text, @"^turn (?<target>.+) (?<power>on|off)$"); }
         if (!Match.Success) { Match = Pattern(Text, @"^turn (?<power>on|off) (?<target>.+)$"); }
         if (!Match.Success) { Match = Pattern(Text, @"^shut (?:(?<power>off) (?<target>.+)|(?<target>.+) (?<power>off))$"); }
         if (Match.Success)
@@ -172,7 +177,7 @@ public sealed class IntentClassifier : IIntentEngine
             Previous = Text;
             Text = Regex.Replace(Text, @"^(?:can you|could you|would you|will you|please)\s+", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         } while (Text != Previous);
-        if (Text.EndsWith(" please", StringComparison.Ordinal)) { Text = Text[..^7]; }
+        if (Text.EndsWith(" please", StringComparison.Ordinal)) { Text = Text[..^7].TrimEnd(','); }
         return Text;
     }
 

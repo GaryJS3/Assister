@@ -208,7 +208,9 @@ public sealed class TextRequestTests
         var First = await (await Http.PostAsJsonAsync("/api/test/message", new UserRequest("How hot did the office get this week?", "debug-ui-test", "office", NewConversation: true)))
             .Content.ReadFromJsonAsync<RequestResult>();
         Assert.Equal("language-model", First!.HandledBy);
-        Assert.Equal("succeeded", First.Outcome);
+        // The scripted model searches for office entities but never reads the requested history.
+        Assert.Equal("unavailable", First.Outcome);
+        Assert.DoesNotContain("warm", First.Response);
         var Run = JsonDocument.Parse(await Http.GetStringAsync("/api/diagnostics/runs/" + First.RunId)).RootElement;
         var Steps = Run.GetProperty("steps").EnumerateArray().ToArray();
         Assert.Equal("unmatched", Steps.Single(Step => Step.GetProperty("kind").GetString() == "IntentClassification").GetProperty("status").GetString());
@@ -224,6 +226,7 @@ public sealed class TextRequestTests
             .Content.ReadFromJsonAsync<RequestResult>();
         Assert.Equal(First.ConversationId, FollowUp!.ConversationId);
         Assert.NotEqual(First.RunId, FollowUp.RunId);
+        Assert.Equal("succeeded", FollowUp.Outcome);
         var Reset = await (await Http.PostAsJsonAsync("/api/test/message", new UserRequest("Hello", "debug-ui-test", NewConversation: true)))
             .Content.ReadFromJsonAsync<RequestResult>();
         Assert.NotEqual(First.ConversationId, Reset!.ConversationId);

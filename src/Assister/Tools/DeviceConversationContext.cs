@@ -22,6 +22,9 @@ public sealed class DeviceConversationContext
     public DateTimeOffset? ResponseFinishedAt { get; set; }
     public DeviceReference[] References { get; set; } = [];
     public ControlRequest? Pending { get; set; }
+    // Only a native two-device question records the order spoken to the user.
+    public string[]? OfferedPair { get; set; }
+    public string? SelectedLightRoom { get; set; }
     public bool AwaitingAction { get; set; }
     public bool AwaitingStateQuery { get; set; }
     public ControlReceipt? LastCompleted { get; set; }
@@ -35,6 +38,10 @@ public sealed class DeviceConversationContext
             Entity.SupportsBrightness, Entity.SupportsFanSpeed)).ToArray();
         LastCompleted = new(Action, Devices.Select(Device => Device.EntityId).ToArray(), DateTimeOffset.UtcNow, Brightness, Speed)
             { Devices = Devices };
+        // A model search may have returned unrelated candidates. Follow-ups refer
+        // only to the devices that actually have a receipt, never a truncated group.
+        References = Devices.Length <= 10 ? Devices.Select(Device => new DeviceReference(Device.EntityId, Device.Name)).ToArray() : [];
+        UpdatedAt = LastCompleted.CompletedAt;
         CanCorrectLevel = Action is "set_brightness" or "set_fan_speed";
     }
 
@@ -43,9 +50,50 @@ public sealed class DeviceConversationContext
         LastAttempted is { Outcome: "completed" } && LastCompleted is { Devices.Length: > 0 } Receipt
         && Receipt.CompletedAt >= DateTimeOffset.UtcNow.AddMinutes(-5) ? Receipt : null;
 
+    // A choice belongs to exactly the next turn. Even a timer, announcement or
+    // unrelated question that returns before device classification consumes it.
+    internal DeviceConversationContext? TakeDevicePrompt()
+    {
+        var Prompt = References.Length == 0 ? null : new DeviceConversationContext
+        {
+            References = References, Pending = Pending, OfferedPair = OfferedPair, SelectedLightRoom = SelectedLightRoom,
+            AwaitingAction = AwaitingAction, AwaitingStateQuery = AwaitingStateQuery, UpdatedAt = UpdatedAt
+        };
+        ClearDevicePrompt();
+        return Prompt;
+    }
+
+    internal void ClearDevicePrompt()
+    {
+        References = [];
+        Pending = null;
+        OfferedPair = null;
+        SelectedLightRoom = null;
+        AwaitingAction = false;
+        AwaitingStateQuery = false;
+        CanCorrectLevel = false;
+    }
+
+    // Persist this copy before a follow-up can dispatch. If the turn is interrupted
+    // after dispatch, neither a pending choice nor an older receipt can authorize a retry.
+    internal DeviceConversationContext? BeforeDispatch()
+    {
+        if (References.Length == 0 && Pending == null && !CanCorrectLevel && RecentControl() == null
+            && TimerChoices == null && ReminderTime == null && Announcement == null) return null;
+        var Consumed = (DeviceConversationContext)MemberwiseClone();
+        Consumed.ClearDevicePrompt();
+        Consumed.LastAttempted = null;
+        Consumed.LastCompleted = null;
+        Consumed.LastControlRejection = null;
+        Consumed.TimerChoices = null;
+        Consumed.ReminderTime = null;
+        Consumed.Announcement = null;
+        return Consumed;
+    }
+
     public void Expire()
     {
-        if (UpdatedAt < DateTimeOffset.UtcNow.AddMinutes(-5)) { References = []; Pending = null; AwaitingAction = false; AwaitingStateQuery = false; }
+        if (UpdatedAt < DateTimeOffset.UtcNow.AddMinutes(-5)) ClearDevicePrompt();
     }
 }
 
@@ -76,7 +124,11 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
         Conversation?.Expire();
         var Normalized = LanguageParser.Normalize(Text);
         // Validate the complete utterance before splitting clauses for the legacy model parser.
-        if (IntentClassifier.TryDirectionalLightLevel(IntentClassifier.Normalize(Normalized), out var Level))
+        var CommandText = IntentClassifier.Normalize(Normalized);
+        // Only DeviceFollowUp can validate the whole room against the confirmed action.
+        // Splitting this into clauses would lose the room and reuse an arbitrary search result.
+        if (DeviceFollowUp.IsRoomReversal(CommandText)) return null;
+        if (IntentClassifier.TryDirectionalLightLevel(CommandText, out var Level))
             return Level?.BrightnessPercent is >= 0 and <= 100 ? new("set_brightness", Level.Target, Level.BrightnessPercent) : null;
         var FollowUp = Match(Normalized, @"^(?<reference>(?:the )?(?:light|fan|switch|device|one) we were just talking about),? (?:can|could|would) you (?:go ahead and )?(?<command>turn (?:it|that|them) (?:on|off))$");
         if (FollowUp.Success)
@@ -88,12 +140,7 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
                 return new("turn_" + Normalized, "them");
             if (IsSelection(Normalized) && Conversation.Pending is { } Pending)
             { return Pending with { Target = Normalized }; }
-            if (Conversation.Pending is { } NamedPending)
-            {
-                var Named = Conversation.References.Where(Reference => HomeAssistantEntitySearch.Words(Reference.Name).Order()
-                    .SequenceEqual(HomeAssistantEntitySearch.Words(Normalized).Order()) || Reference.EntityId == Normalized).ToArray();
-                if (Named.Length == 1) { return NamedPending with { Target = Named[0].EntityId }; }
-            }
+            // DeviceFollowUp checks named answers against the offered IDs and current HA names.
         }
         // Inspect complete clauses, never a verb buried inside an information question.
         foreach (var Clause in Regex.Split(Normalized, @"[.!?;]\s+", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
@@ -131,6 +178,8 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
             var References = Conversation?.References ?? [];
             if (References.Length == 0 || IsSingularReference(Target) && References.Length != 1) { return []; }
             if (Target.StartsWith("both", StringComparison.Ordinal) && References.Length != 2) { return []; }
+            if (Conversation?.SelectedLightRoom is { } Room && !DeviceFollowUp.RoomLights(Snapshot, Room)
+                .Select(Entity => Entity.EntityId).ToHashSet().SetEquals(References.Select(Item => Item.EntityId))) return [];
             var Resolved = References.Select(Reference => Snapshot.Entities.FirstOrDefault(Entity => Entity.EntityId == Reference.EntityId))
                 .OfType<HomeAssistantEntity>().Where(Entity => Entity.Domain is "light" or "switch" or "fan")
                 .Where(Entity => Action != "set_fan_speed" || Entity.Domain == "fan")

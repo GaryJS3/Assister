@@ -56,7 +56,7 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
         var Gate = Locks.For(Request.SatelliteId);
         if (StopCommands.IsStop(Request.Message))
         {
-            // Stop playback immediately. If the conversation is idle, discard any unanswered scheduling prompt.
+            // Stop playback immediately. If the conversation is idle, discard unanswered choices.
             var Stopped = await Coordinator.ProcessAsync(Request, CancellationToken);
             if (!Gate.Wait(0)) return Stopped;
             try
@@ -68,10 +68,12 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
                     .OrderByDescending(Row => Row.UpdatedAt).Take(32).ToListAsync(CancellationToken);
                 if (Candidates.FirstOrDefault(CanContinue) is { } Current &&
                     JsonSerializer.Deserialize<DeviceConversationContext>(Current.DeviceContextJson) is { } Context &&
-                    (Context.ReminderTime != null || Context.TimerChoices != null))
+                    (Context.ReminderTime != null || Context.TimerChoices != null || Context.References.Length != 0 ||
+                     Context.Pending != null || Context.CanCorrectLevel))
                 {
                     Context.ReminderTime = null;
                     Context.TimerChoices = null;
+                    Context.ClearDevicePrompt();
                     Current.DeviceContextJson = JsonSerializer.Serialize(Context);
                     await Database.SaveChangesAsync(CancellationToken);
                 }
@@ -146,6 +148,11 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
             {
                 Emitted = true;
                 await OnText!(Text, Token);
+            }
+            if (DeviceContext.BeforeDispatch() is { } Consumed)
+            {
+                Conversation.DeviceContextJson = JsonSerializer.Serialize(Consumed);
+                await Database.SaveChangesAsync(CancellationToken);
             }
             var Result = await Coordinator.ProcessWithHistoryAsync(Request with { ConversationId = Conversation.Id }, History, CancellationToken,
                 OnText is null ? null : Deliver, DeviceContext);

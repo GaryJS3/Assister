@@ -28,6 +28,33 @@ public sealed class LiveVoiceTests
     }
 
     [Theory]
+    [InlineData("The white light please.", "clarification-option")]
+    [InlineData("Both office lights.", "clarification-option")]
+    [InlineData("Yellow.", "clarification-option")]
+    [InlineData("The second one.", "clarification-choice")]
+    [InlineData("Turn off that light.", "device-reference")]
+    [InlineData("Both kitchen lights.", null)]
+    [InlineData("Both office lights and the server.", null)]
+    public void SpokenChoicesStayBoundToTheOfferedRoom(string Reply, string? Expected)
+    {
+        var Last = LiveFollowUp.From("Turn on the light",
+            new("Which device do you mean: Office Yellow Light or Office White Light?", null,
+                "clarification", Guid.NewGuid(), "ambiguous", [], null, 0), false);
+        Assert.Equal(Expected, Last.Relevant(Reply));
+    }
+
+    [Fact]
+    public void AnOptionalQuestionDoesNotAcceptBareDeviceConfirmations()
+    {
+        var Last = LiveFollowUp.From("What lights are in the kitchen?",
+            new("Main Lights and Sink Light are in the kitchen. Would you like me to turn them on?", null,
+                "language-model", Guid.NewGuid(), "succeeded", [], null, 0), false);
+        Assert.NotEqual(ReplyKind.Clarification, Last.Kind);
+        Assert.Null(Last.Relevant("Yes"));
+        Assert.Equal("device-reference", Last.Relevant("Turn them on, please."));
+    }
+
+    [Theory]
     [InlineData("Actually, make them 50%.", true)]
     [InlineData("Can you send the matri to 50% instead?", true)]
     [InlineData("What about the other one?", true)]

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Assister.Contracts;
+using Assister.Llm;
 using Assister.Modules.Briefings;
 using Assister.Tools;
 
@@ -21,7 +22,10 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
         var Control = ControlRequest.Parse(Question) != null;
         var Device = Control || Result.EntityIds.Any(Id => Id.Split('.')[0] is "light" or "switch" or "fan") || PreviousDevice && Continuing ||
             Matches(Words, @"\b(lights?|lamps?|fans?|switches|switch|brightness|volume)\b");
-        var Clarify = Result.Outcome == "ambiguous" || Result.HandledBy is not ("timer" or "reminder") && Answer.EndsWith('?');
+        // Older providers can still return a clarification as successful. An optional
+        // offer after a complete answer should not open the longer choice window.
+        var Clarify = Result.Outcome == "ambiguous" || Result is { Outcome: "succeeded", HandledBy: "language-model" }
+            && Answer.EndsWith('?') && DeviceReplyPolicy.Outcome(Answer, Question) == "ambiguous";
         var Command = Result.Outcome == "succeeded" && (Control ||
             Result.HandledBy is "satellite-volume" or "satellite-announcement" or "satellite-acknowledgement" or "satellite-snooze" ||
             Result.HandledBy is "timer" or "reminder" && !Matches(Words, @"^(what|whats|how|list|show)\b"));
@@ -58,6 +62,19 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
                 return "clarification-option";
             if (Matches(Words, @"^(yes|no|both|neither|all of them|both of them|the (first|second|other) one|on|off|that one)( please)?$"))
                 return "clarification-choice";
+            if (DeviceTopic)
+            {
+                // Only admit a named choice that was actually spoken in the reply.
+                // The controller checks the corresponding IDs and pending action.
+                var Offered = " " + LiveSessionRules.Normalize(Answer) + " ";
+                var Choice = Regex.Replace(Words, @"^(?:the |please )| please$", "", RegexOptions.NonBacktracking);
+                if (Choice.Length > 0 && Choice.Split(' ').Length <= 6 && Offered.Contains(" " + Choice + " ", StringComparison.Ordinal))
+                    return "clarification-option";
+                var Pair = Regex.Match(Choice, @"^both (?:the )?(?<room>[\p{L}\p{N}]+(?: [\p{L}\p{N}]+){0,3}) lights$", RegexOptions.NonBacktracking);
+                if (Pair.Success && Offered.Split(" " + Pair.Groups["room"].Value + " ", StringSplitOptions.None).Length >= 3 &&
+                    Matches(Offered, @"\blight\b.*\blight\b"))
+                    return "clarification-option";
+            }
             if (Words.Length > 0 && Words.Split(' ').Length <= 6 && (" " + Prior + " ").Contains(" " + Words + " ", StringComparison.Ordinal))
                 return "clarification-option";
             if (Matches(Prior, @"\b(time|when|minutes?|hours?)\b") &&
@@ -70,7 +87,7 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
             if (Matches(Words, @"^(actually |no |please )?((can|could|would) you )?((set|make|change|dim|adjust|bring|turn) ((it|them|those|both|the lights|the brightness|the speed) )?)?(to |at )?\d{1,3} percent( instead| please)?$") ||
                 Matches(Words, @"^((can|could|would) you )?(send|set|make|adjust) .{1,40} to \d{1,3} percent instead$"))
                 return "level-correction";
-            if (Matches(Words, @"^(actually |no |please )?((can|could|would) you )?(turn|switch|set|dim|brighten) (on |off )?(it|them|those|both|the other one|that one)( on| off| (to )?\d{1,3})?( instead| please)?$"))
+            if (Matches(Words, @"^(actually |no |please )?((can|could|would) you )?(turn|switch|set|dim|brighten) (on |off )?(it|them|those|both|the other one|that one|that light|that fan|that switch)( on| off| (to )?\d{1,3})?( instead| please)?$"))
                 return "device-reference";
             if (ControlRequest.Parse(Text) is { } Control &&
                 (Kind == ReplyKind.Clarification || Words.StartsWith("actually ") || Words.EndsWith(" instead")) &&

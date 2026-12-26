@@ -26,7 +26,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         var Clock = Stopwatch.StartNew();
         using var Scope = Logger.BeginScope(new Dictionary<string, object> { ["RunId"] = TraceId, ["SatelliteId"] = Request.SatelliteId });
         EntityResolutionResult? Resolution = null;
+        DeviceContext?.Expire();
         var PreviousLevel = DeviceContext is { CanCorrectLevel: true } ? DeviceContext.RecentControl() : null;
+        var DevicePrompt = DeviceContext?.TakeDevicePrompt();
         var PreviousRejection = DeviceContext?.LastControlRejection;
         var TimerChoices = DeviceContext?.TimerChoices;
         var ReminderTime = DeviceContext?.ReminderTime;
@@ -35,7 +37,6 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             // Only the next turn can select a displayed timer or supply a missing period.
             DeviceContext.TimerChoices = null;
             DeviceContext.ReminderTime = null;
-            DeviceContext.CanCorrectLevel = false;
             DeviceContext.LastControlRejection = null;
         }
         RequestResult Result(string Text, string Outcome, string HandledBy = "direct-intent")
@@ -77,6 +78,17 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result("Acknowledged.", "succeeded", "satellite-acknowledgement");
         if (Assister.Satellites.AlertDismissal.IsExplicitDismissal(Request.Message))
             return Result("I could not find a unique ringing alert with that name.", "unavailable", "satellite-acknowledgement");
+        // A polite decline is not a new command. In particular, never let the
+        // model repeat a reminder creation from the preceding turn.
+        if (LiveSessionRules.Normalize(Request.Message) is "no thank you" or "no thanks")
+        {
+            if (DeviceContext != null) DeviceContext.Announcement = null;
+            return Result("Okay.", "succeeded", "acknowledgement");
+        }
+        if (System.Text.RegularExpressions.Regex.IsMatch(IntentClassifier.Normalize(Request.Message),
+            @"^(?:set|turn|switch|adjust|change|cancel|schedule|create|remind)\b.+\?\s+(?:no|never mind|nevermind|don't|do not)$",
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking))
+            return Result("Okay. I didn't make that change.", "cancelled", "clarification");
         if (Announcements is not null && await Announcements.TryHandleResultAsync(Request, DeviceContext, CancellationToken) is { } Announcement)
             return Result(Announcement.Response, Announcement.Outcome, "satellite-announcement");
         if (StopCommands.IsStop(Request.Message))
@@ -123,28 +135,49 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             { return Result("I could not confirm the volume command was sent. Please check the speaker.", "failed", "satellite-volume"); }
             return Result("Volume command sent.", "succeeded", "satellite-volume");
         }
-        DeviceContext?.Expire();
         if (PreviousRejection is not null && LanguageParser.Normalize(Request.Message) is
             "why" or "why not" or "why was it not authorized" or "why wasn't it authorized" or "why was that not authorized")
             return Result(PreviousRejection, "succeeded", "action-receipt");
 
+        if (DevicePrompt is { Pending: not null } or { AwaitingAction: true } or { AwaitingStateQuery: true }
+            && LanguageParser.Normalize(Request.Message) is "no" or "neither")
+            return Result("Okay. I didn't change anything.", "succeeded", "clarification");
+        if (DevicePrompt is { Pending: null, AwaitingAction: false, AwaitingStateQuery: false } &&
+            DeviceContext?.RecentControl() is { } Completed && DevicePrompt.UpdatedAt == Completed.CompletedAt &&
+            LanguageParser.Normalize(Request.Message) is "yes" or "yes please")
+            return Result("That change was already confirmed. I didn't send it again.", "succeeded", "action-receipt");
         var Correction = PreviousLevel is null ? null : LevelCorrection(Request.Message, PreviousLevel);
         var (Revision, RevisionFailure) = RevisedBrightness(Request.Message);
         if (RevisionFailure != null)
         {
-            if (DeviceContext != null) { DeviceContext.Pending = null; DeviceContext.AwaitingAction = false; }
             return RevisionFailure == "invalid-request"
                 ? Result("Brightness must be between 0 and 100 percent.", RevisionFailure)
                 : Result("Which lights and final brightness did you mean? Please repeat the full command.", RevisionFailure, "clarification");
         }
         var ClassifierText = Revision ?? Correction ?? Request.Message;
-        var CurrentControl = ControlRequest.Parse(ClassifierText, Revision == null ? DeviceContext : null);
-        if (CurrentControl is null && DeviceContext is { AwaitingStateQuery: true })
+        var FollowUp = Correction == null && Revision == null
+            ? DeviceFollowUp.Bind(Request.Message, DevicePrompt, DeviceContext?.RecentControl(), Cache) : null;
+        if (FollowUp != null)
         {
-            var Candidates = Cache.Snapshot().Entities.Where(Entity => DeviceContext.References.Any(Reference => Reference.EntityId == Entity.EntityId)).ToArray();
+            if (Cache.Snapshot().IsStale) return Result("Home Assistant is unavailable. Please try again when it reconnects.", "unavailable");
+            if (FollowUp.Targets.Length is 0 or > 8 || DeviceContext == null)
+                return Result("Please name the devices and the action you want.", "ambiguous", "clarification");
+            if (FollowUp.Command == null)
+            {
+                DeviceContext.References = FollowUp.Targets.Select(Entity => new DeviceReference(Entity.EntityId, Entity.Name)).ToArray();
+                DeviceContext.SelectedLightRoom = FollowUp.Room;
+                DeviceContext.AwaitingAction = true;
+                DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
+                return Result("What would you like me to do with " + string.Join(" and ", FollowUp.Targets.Select(Item => Item.Name)) + "?",
+                    "ambiguous", "clarification");
+            }
+        }
+        var CurrentControl = FollowUp?.Command ?? ControlRequest.Parse(ClassifierText, Revision == null ? DevicePrompt : null);
+        if (CurrentControl is null && DevicePrompt is { AwaitingStateQuery: true })
+        {
+            var Candidates = Cache.Snapshot().Entities.Where(Entity => DevicePrompt.References.Any(Reference => Reference.EntityId == Entity.EntityId)).ToArray();
             var Selected = HomeAssistantEntitySearch.Find(Candidates, Request.Message);
             if (Selected.Length == 1) ClassifierText = "what is the state of " + Selected[0].EntityId;
-            DeviceContext.AwaitingStateQuery = false;
         }
         if (CurrentControl is null && DeviceContext?.LastAttempted is { } LastAttempt
             && System.Text.RegularExpressions.Regex.IsMatch(LanguageParser.Normalize(Request.Message), @"^(?:did you|have you) (?:turn|switch|set|dim|change)\b.*\b(?:them|it|those|these|both)\b"))
@@ -152,29 +185,46 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             if (LastAttempt.Outcome == "rejected") return Result(PreviousRejection ?? "The last device command was blocked.", "failed", "action-receipt");
             string Names(IEnumerable<string> Ids) => string.Join(" and ", Ids.Select(Id => Cache.Snapshot().Entities.FirstOrDefault(Entity => Entity.EntityId == Id)?.Name ?? Id));
             var Action = LastAttempt.Action switch { "turn_on" => "turn on", "turn_off" => "turn off", "set_fan_speed" => "set the speed of", _ => "set the brightness of" };
-            var Amount = LastAttempt.BrightnessPercent is { } Percent ? " to " + Percent + " percent" : "";
+            var Amount = (LastAttempt.BrightnessPercent ?? LastAttempt.SpeedPercent) is { } Percent ? " to " + Percent + " percent" : "";
             return Result(LastAttempt.Outcome == "completed" ? "The last confirmed action was to " + Action + " " + Names(LastAttempt.EntityIds) + Amount + "."
                 : "I could not confirm the last command for " + Names(LastAttempt.EntityIds) + ". Please check those devices before trying again.",
                 LastAttempt.Outcome == "completed" ? "succeeded" : "failed", "action-receipt");
         }
-        if (DeviceContext is { References.Length: > 0 } && CurrentControl is null && ControlRequest.IsSelection(Request.Message))
+        if (DeviceContext != null && CurrentControl is null && ControlRequest.IsSelection(Request.Message)
+            && (DevicePrompt != null || LanguageParser.Noun(Request.Message).StartsWith("both", StringComparison.Ordinal)))
         {
-            if (LanguageParser.Noun(Request.Message).StartsWith("both", StringComparison.Ordinal) && DeviceContext.References.Length != 2)
+            var Both = LanguageParser.Noun(Request.Message).StartsWith("both", StringComparison.Ordinal);
+            if (DevicePrompt == null || Both && DevicePrompt.References.Length != 2)
                 return Result("Which two devices do you mean?", "ambiguous", "clarification");
+            DeviceContext.References = DevicePrompt.References;
+            DeviceContext.SelectedLightRoom = DevicePrompt.SelectedLightRoom;
+            DeviceContext.UpdatedAt = DevicePrompt.UpdatedAt;
             if (DeviceContext.References.Length > 1 && LanguageParser.Noun(Request.Message) is "it" or "yes" or "that one")
                 return Result("Which device do you mean: " + string.Join(" or ", DeviceContext.References.Select(Item => Item.Name)) + "?", "ambiguous", "clarification");
             DeviceContext.AwaitingAction = true;
-            DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
+            if (Both && !DevicePrompt.AwaitingAction && PreviousLevel is { EntityIds.Length: 2 }
+                && DeviceContext.References.All(Item => PreviousLevel.EntityIds.Contains(Item.EntityId)))
+            {
+                var Question = Result($"I set both to {PreviousLevel.BrightnessPercent ?? PreviousLevel.SpeedPercent} percent. What would you like to change?",
+                    "ambiguous", "clarification");
+                DeviceContext.CanCorrectLevel = true;
+                return Question;
+            }
             return Result("Do you want " + string.Join(" and ", DeviceContext.References.Select(Item => Item.Name)) + " turned on or off?", "ambiguous", "clarification");
         }
-        if (DeviceContext is { References.Length: > 1 } && CurrentControl is null && LanguageParser.Normalize(Request.Message) is "on" or "off")
-            return Result("Which devices should I change? Please name them or say both.", "ambiguous", "clarification");
-        if (Correction is null && Revision is null && CurrentControl is not null && (ControlRequest.IsReference(CurrentControl.Target)
-            || ControlRequest.Parse(Request.Message) is null))
+        if (DevicePrompt is { References.Length: > 1 } && CurrentControl is null && LanguageParser.Normalize(Request.Message) is "on" or "off")
         {
-            var Targets = CurrentControl.Resolve(Cache.Snapshot(), DeviceContext);
-            if (Targets.Length == 0) { return Result("Which device do you mean? Please name the devices and the action you want.", "ambiguous", "clarification"); }
-            var Names = string.Join(" and ", Targets.Select(Item => Item.EntityId));
+            DeviceContext!.References = DevicePrompt.References;
+            DeviceContext.UpdatedAt = DevicePrompt.UpdatedAt;
+            return Result("Which devices should I change? Please name them or say both.", "ambiguous", "clarification");
+        }
+        string[]? SelectedIds = null;
+        if (Correction is null && Revision is null && CurrentControl is not null && ControlRequest.IsReference(CurrentControl.Target))
+        {
+            var Targets = FollowUp?.Targets ?? CurrentControl.Resolve(Cache.Snapshot(), DevicePrompt);
+            if (Targets.Length is 0 or > 8) { return Result("Which device do you mean? Please name the devices and the action you want.", "ambiguous", "clarification"); }
+            SelectedIds = Targets.Select(Item => Item.EntityId).ToArray();
+            var Names = string.Join(" and ", SelectedIds);
             ClassifierText = CurrentControl.Action switch
             {
                 "turn_on" => "turn on " + Names,
@@ -183,9 +233,6 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 _ => "set " + Names + " to " + CurrentControl.Brightness + " percent"
             };
         }
-        // An unrelated question consumes a pending clarification, so an older action
-        // cannot be resurrected later. References remain available for explicit commands.
-        if (DeviceContext is not null) { DeviceContext.Pending = null; DeviceContext.AwaitingAction = false; }
         IntentMatch? Intent;
         IntentDecision Decision;
         using (var Step = RunTracing.Start("Intent classification", "Match supported deterministic commands before selecting a device."))
@@ -204,6 +251,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Decision.Match is not null) { await VoiceFeedback.EmitAsync("intent-match", CancellationToken); }
         if (Decision.Status is "ambiguous" or "invalid-request") { return Result(Decision.Reason, Decision.Status); }
+        if (SelectedIds != null && (Intent == null || Decision.Match?.Definition.Id != IntentCatalog.NativeId(Intent.Kind)
+            || !DeviceFollowUp.MatchesCommand(Intent, CurrentControl!, SelectedIds)))
+            return Result("Please repeat the full command with the device names.", "ambiguous", "clarification");
         if (Revision != null && (Decision.Match?.Definition.Id != IntentCatalog.NativeId(DirectIntentKind.SetBrightness)
             || Intent is not { Kind: DirectIntentKind.SetBrightness } || CurrentControl is not { Action: "set_brightness" }
             || Intent.BrightnessPercent != CurrentControl.Brightness || Intent.Target != CurrentControl.Target
@@ -237,7 +287,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             if (LanguageModel is null) { return Result("I cannot handle that request yet.", "unmatched", "unhandled"); }
             try
             {
-                var Response = await LanguageModel.RespondAsync(Request, History, CancellationToken, TraceId, OnText, DeviceContext);
+                var (Response, Outcome) = await LanguageModel.RespondWithOutcomeAsync(Request, History, CancellationToken, TraceId, OnText, DeviceContext);
                 if (LanguageParser.Normalize(Response).Replace('’', '\'') is "i'm sorry, but i can't help with that" or "i can't help with that")
                 {
                     using (var Step = RunTracing.Start("ResponseValidation", "Generic refusal",
@@ -245,7 +295,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                         Step.Complete("unmatched");
                     return Result(Response, "unmatched", "language-model");
                 }
-                return Result(Response, "succeeded", "language-model");
+                return Result(Response, Outcome, Outcome == "ambiguous" ? "clarification" : "language-model");
             }
             catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested) { throw; }
             catch (ControlNotConfirmedException Error)
@@ -300,7 +350,15 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (Snapshot.IsStale) { return Result("Home Assistant is unavailable. Please try again when it reconnects.", "unavailable"); }
         using (var Step = RunTracing.Start("Entity resolution", "Resolve the named device against the current Home Assistant cache and requested area."))
         {
-            if (Correction is not null)
+            if (SelectedIds != null)
+            {
+                // These are exact IDs, never names to re-resolve through aliases or name recovery.
+                var Targets = Snapshot.Entities.Where(Entity => SelectedIds.Contains(Entity.EntityId)).ToArray();
+                if (Targets.Length != SelectedIds.Length)
+                    return Result("I couldn't verify every device, so I didn't change them.", "unavailable");
+                Resolution = new(Targets, 1, []);
+            }
+            else if (Correction is not null)
             {
                 var Ids = PreviousLevel!.EntityIds;
                 var Targets = Snapshot.Entities.Where(Entity => Ids.Contains(Entity.EntityId)).ToArray();
@@ -361,6 +419,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 DeviceContext.References = Resolution.Alternatives.Where(Entity => Entity.Domain is "light" or "switch" or "fan")
                     .Take(10).Select(Entity => new DeviceReference(Entity.EntityId, Entity.Name)).ToArray();
                 DeviceContext.Pending = CurrentControl;
+                if (CurrentControl != null && Resolution.Alternatives.Count == 2 && DeviceContext.References.Length == 2)
+                    DeviceContext.OfferedPair = Resolution.Alternatives.Select(Item => Item.EntityId).ToArray();
                 DeviceContext.AwaitingStateQuery = Intent.Kind == DirectIntentKind.QueryState;
                 DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
             }
@@ -390,8 +450,12 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
                 if (Response.Outcome == "succeeded" && CurrentControl is not null)
                     DeviceContext.Confirm(CurrentControl.Action, Resolution.Entities, Intent.BrightnessPercent, Intent.SpeedPercent);
+                if (Response.Outcome == "blocked") DeviceContext.LastControlRejection = Response.Response;
                 if (CurrentControl is not null && DeviceContext.LastAttempted is { } Attempt)
-                    DeviceContext.LastAttempted = Attempt with { Outcome = Response.Outcome == "succeeded" ? "completed" : Response.Outcome };
+                    DeviceContext.LastAttempted = Attempt with
+                    {
+                        Outcome = Response.Outcome switch { "succeeded" => "completed", "blocked" => "rejected", _ => Response.Outcome }
+                    };
             }
             return Result(Response.Outcome == "succeeded" && Decision.Match is { } Matched
                 ? IntentResponses.Render(Matched, Response.Response, Configuration ?? new ConfigurationBuilder().Build()) : Response.Response, Response.Outcome);

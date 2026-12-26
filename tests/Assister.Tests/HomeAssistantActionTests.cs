@@ -8,6 +8,60 @@ namespace Assister.Tests;
 
 public sealed class HomeAssistantActionTests
 {
+    [Fact]
+    public async Task ReadOnlyTargetsBlockWholeBatchesNestedGroupsAndFanPowerBeforeTransport()
+    {
+        var Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["HomeAssistant:Url"] = "https://home.example/",
+            ["HomeAssistant:Token"] = "test",
+            ["HomeAssistant:ReadOnlyAreas:0"] = "mdf",
+            ["HomeAssistant:ReadOnlyEntities:0"] = "switch.ipmi_server_2_chassis"
+        }).Build();
+        var Cache = new HomeAssistantStateCache(Configuration);
+        using var Connection = new HomeAssistantClient(Configuration, Cache, () => new FakeConnection(), NullLogger<HomeAssistantClient>.Instance);
+        await Connection.StartAsync(CancellationToken.None);
+        using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (Connection.Status != "Connected") { await Task.Delay(10, Deadline.Token); }
+            static JsonElement Json(string Text) => JsonSerializer.Deserialize<JsonElement>(Text);
+            Cache.Load(Json("""
+                [
+                  {"entity_id":"switch.desk","state":"on","attributes":{}},
+                  {"entity_id":"switch.rack","state":"on","attributes":{}},
+                  {"entity_id":"switch.ipmi_server_2_chassis","state":"on","attributes":{}},
+                  {"entity_id":"switch.strip","state":"on","attributes":{"group_entities":["switch.rack"]}},
+                  {"entity_id":"switch.all","state":"on","attributes":{"entity_id":["switch.desk","switch.strip"]}},
+                  {"entity_id":"fan.rack","state":"off","attributes":{"supported_features":1}}
+                ]
+                """), Json("""{"switch":{"turn_on":{},"turn_off":{}},"fan":{"turn_on":{},"set_percentage":{}}}"""),
+                Json("""[{"entity_id":"switch.rack","device_id":"pdu"},{"entity_id":"fan.rack","area_id":"mdf"}]"""),
+                Json("""[{"id":"pdu","parent_device_id":"rack"},{"id":"rack","area_id":"mdf"}]"""),
+                Json("""[{"area_id":"mdf","name":"Equipment Room"}]"""));
+            var Transport = new RecordingHandler();
+            using var Http = new HttpClient(Transport);
+            var Client = new HomeAssistantActionClient(Http, Configuration, Connection, Cache);
+            HomeAssistantControl[] Blocked =
+            [
+                new(HomeAssistantAction.TurnOff, ["switch.desk", "switch.rack"]),
+                new(HomeAssistantAction.TurnOn, ["switch.all"]),
+                new(HomeAssistantAction.TurnOff, ["switch.ipmi_server_2_chassis"]),
+                new(HomeAssistantAction.SetFanSpeed, ["fan.rack"], SpeedPercent: 50)
+            ];
+            foreach (var Control in Blocked)
+            {
+                var Error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Client.ControlAsync(Control, Deadline.Token));
+                Assert.Contains("read-only", Error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+            Assert.Empty(Transport.Paths);
+
+            await Client.ControlAsync(new(HomeAssistantAction.TurnOff, ["switch.desk"]), Deadline.Token);
+            Assert.Equal(["/api/services/switch/turn_off", "/api/states/switch.desk"], Transport.Paths);
+        }
+        finally { await Connection.StopAsync(CancellationToken.None); }
+    }
+
     [Theory]
     [InlineData(75, true)]
     [InlineData(75, true, false)]

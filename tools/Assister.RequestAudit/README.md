@@ -38,6 +38,9 @@ The controller uses the replay clock for schedules and current household questio
 The snapshot uses Home Assistant state and registry arrays. Include only fields needed
 to resolve names, areas, values and capabilities. Optional `overrides` contains intent
 definitions. Use `rooms` to supply the controller's configured room temperature choices.
+Supply the deployment's `readOnlyAreas` and `readOnlyEntities` arrays in the fixture.
+The harness does not load the server's settings. Include area inheritance and group
+membership in the snapshot to exercise the same protections on resolved targets.
 Optional `roomTemperature`, `outdoorTemperature` and `solarGeneration` are the dedicated
 host's sensor IDs. Optional `history` is an array of Home Assistant history series in
 timestamp order. Only supply data that covers the intervals being checked, including

@@ -234,6 +234,25 @@ public sealed class ReminderTests
     }
 
     [Theory]
+    [InlineData("Set a reminder to stretch at 9 p.m. every night.", 21, 0)]
+    [InlineData("Remind me to stretch at 12:03 A.M.", 0, 3)]
+    [InlineData("Please edit the release verification reminder to 23:58, keeping everything else unchanged.", 23, 58)]
+    public void ExplicitReminderTimeDoesNotNeedAnotherClarification(string Text, int Hour, int Minute)
+    {
+        Assert.Null(ReminderRequestPolicy.ValidateTime(Text));
+        Assert.Equal((Hour, Minute), ReminderRequestPolicy.Clock(Text));
+    }
+
+    [Theory]
+    [InlineData("Set a reminder to 23:58")]
+    [InlineData("Set a reminder at 2")]
+    [InlineData("Move the kitchen reminder to 09:10")]
+    [InlineData("Move the kitchen reminder to 23:99")]
+    [InlineData("Remind me at 10:1 pm")]
+    public void AmbiguousOrInvalidTimeStillRequiresClarification(string Text) =>
+        Assert.NotNull(ReminderRequestPolicy.ValidateTime(Text));
+
+    [Theory]
     [InlineData("Remind me to take my vitamin every night at 8", 20, "")]
     [InlineData("Remind me to take out the trash Sunday night at 6", 18, "0")]
     [InlineData("Remind me to stretch every day at 8 AM", 8, "")]

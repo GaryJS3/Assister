@@ -26,8 +26,9 @@ public sealed record HomeAssistantEntity(string EntityId, string Name, string? A
 public sealed record HomeAssistantSnapshot(bool IsStale, IReadOnlyList<HomeAssistantEntity> Entities, JsonElement Services);
 public sealed record HomeAssistantCacheStatus(bool IsStale, int EntityCount, long StateEventCount, DateTimeOffset? LastStateEventAt);
 
-public sealed class HomeAssistantStateCache
+public sealed class HomeAssistantStateCache(IConfiguration? Configuration = null)
 {
+    internal HomeAssistantControlPolicy Controls { get; } = new(Configuration);
     private readonly object Gate = new();
     private Dictionary<string, HomeAssistantEntity> Entities = new();
     private HomeAssistantEntityIndex Index = new(default, default, default);
@@ -125,12 +126,23 @@ public sealed class HomeAssistantEntityIndex
         return Array.AsReadOnly(States.Select(Index.Resolve).ToArray());
     }
 
+    private string? DeviceArea(JsonElement Device)
+    {
+        // Child devices can inherit their parent's room. A via_device_id is a hub, not a parent.
+        for (var Depth = 0; Depth <= DeviceMap.Count; Depth++)
+        {
+            if ((Text(Device, "area_id") ?? Text(Device, "effective_area_id")) is { } Area) return Area;
+            if (Text(Device, "parent_device_id") is not { } Parent || !DeviceMap.TryGetValue(Parent, out Device)) return null;
+        }
+        throw new InvalidDataException("Cyclic Home Assistant device hierarchy.");
+    }
+
     public HomeAssistantEntity Resolve(JsonElement State)
     {
         var Id = Text(State, "entity_id")!;
         EntityMap.TryGetValue(Id, out var Entity);
         DeviceMap.TryGetValue(Text(Entity, "device_id") ?? "", out var Device);
-        var AreaId = Text(Entity, "area_id") ?? Text(Device, "area_id");
+        var AreaId = Text(Entity, "area_id") ?? DeviceArea(Device);
         AreaMap.TryGetValue(AreaId ?? "", out var Area);
         var Name = new[] { Text(Entity, "name"), Text(State.GetProperty("attributes"), "friendly_name"), Text(Entity, "original_name") }
             .FirstOrDefault(Value => !string.IsNullOrWhiteSpace(Value)) ?? Id.Split('.').Last().Replace('_', ' ');
