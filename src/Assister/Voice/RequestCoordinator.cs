@@ -142,6 +142,10 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (DevicePrompt is { Pending: not null } or { AwaitingAction: true } or { AwaitingStateQuery: true }
             && LanguageParser.Normalize(Request.Message) is "no" or "neither")
             return Result("Okay. I didn't change anything.", "succeeded", "clarification");
+        if (DevicePrompt?.Pending != null && System.Text.RegularExpressions.Regex.IsMatch(LiveSessionRules.Normalize(Request.Message),
+            @"^no (?:the )?(?:[\p{L}\p{N}]+ ){0,5}(?:lights?|lamps?|fans?|switch(?:es)?)$",
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking))
+            return Result("I didn't change anything. Which device and action did you mean?", "ambiguous", "clarification");
         if (DevicePrompt is { Pending: null, AwaitingAction: false, AwaitingStateQuery: false } &&
             DeviceContext?.RecentControl() is { } Completed && DevicePrompt.UpdatedAt == Completed.CompletedAt &&
             LanguageParser.Normalize(Request.Message) is "yes" or "yes please")

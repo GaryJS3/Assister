@@ -169,6 +169,9 @@ public sealed class DeviceFollowUpTests
     [InlineData("Turn on the office fan light.", "White light.", "light.office_fan_white", null)]
     [InlineData("Turn on the office light.", "White light.", "light.office_fan_white", null)]
     [InlineData("Set bedroom lights to 5%.", "Yellow.", "light.bedroom_yellow", 5)]
+    [InlineData("Set kitchen light to 100%.", "Main lights.", "light.kitchen_main", 100)]
+    [InlineData("Set kitchen light to 1%.", "Main lights.", "light.kitchen_main", 1)]
+    [InlineData("Set kitchen light to 15.", "Main light.", "light.kitchen_main", 15)]
     public async Task ShortUniqueReplyChoosesOnlyAnOfferedDeviceAndKeepsTheRequestedLevel(
         string Command, string Reply, string Id, int? Percent)
     {
@@ -189,6 +192,21 @@ public sealed class DeviceFollowUpTests
         Assert.Equal("ambiguous", (await House.Send("Turn on the light.")).Outcome);
         Assert.Equal("succeeded", (await House.Send("Both office lights.")).Outcome);
         Assert.Equal(["light.office_fan_white", "light.office_fan_yellow"], Assert.Single(House.Calls).EntityIds.Order());
+    }
+
+    [Theory]
+    [InlineData("No, the office light.")]
+    [InlineData("No, the yellow light.")]
+    public async Task RejectingAProposedDeviceDoesNotAuthorizeTheReplacement(string Answer)
+    {
+        var House = new Home();
+        await House.Send("Set the office light to 100%.");
+        var Reply = await House.Send(Answer);
+        Assert.Equal("ambiguous", Reply.Outcome);
+        Assert.Equal("clarification", Reply.HandledBy);
+        Assert.Null(House.Context.Pending);
+        await House.Send("Yes.");
+        Assert.Empty(House.Calls);
     }
 
     [Theory]

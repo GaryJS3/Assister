@@ -28,6 +28,17 @@ public sealed class LiveVoiceTests
     }
 
     [Theory]
+    [InlineData("Main lights.")]
+    [InlineData("Main light.")]
+    public void SpokenDeviceChoiceMayUseSingularLight(string Reply)
+    {
+        var Last = LiveFollowUp.From("Set kitchen light to 15.",
+            new("Which device do you mean: Main Lights or Sink Light?", null,
+                "direct-intent", Guid.NewGuid(), "ambiguous", [], null, 0), false);
+        Assert.Equal("clarification-option", Last.Relevant(Reply));
+    }
+
+    [Theory]
     [InlineData("The white light please.", "clarification-option")]
     [InlineData("Both office lights.", "clarification-option")]
     [InlineData("Yellow.", "clarification-option")]

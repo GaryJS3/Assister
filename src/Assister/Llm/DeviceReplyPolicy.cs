@@ -31,11 +31,15 @@ internal static class DeviceReplyPolicy
         if (Matches(Opening + @"(?:i (?:can't|cannot|can not|couldn't|could not|was unable to|am unable to|failed to)|i'm unable to)\b")
             || Matches(Opening + @"i (?:don't|do not) have (?:access|(?:any |the |that )?(?:information|data|permission))\b")
             || Matches(Opening + @"i (?:don't|do not) have [^.!?]+\btool(?:s| calls)? available\b")
+            || Matches(@"\bi (?:don't|do not) have (?:a |the |any )?(?:[a-z]+ ){0,3}tools? to \w+")
+            || Matches(@"\b(?:there(?:'s| is) no (?:historical|history|temperature|solar) data available|i'm not finding [^.!?]+\bso i can't (?:report|calculate|retrieve))\b")
             || Matches(Opening + @"there(?:'s| is| are) no [^.!?]+\bavailable to (?:adjust|control|set|turn|change|switch)\b")
             || Matches(Opening + @"[^.!?]*\b(?:unavailable|not available|could not be retrieved|timed out|failed to respond)\b"))
             return "unavailable";
 
         if (!Text.Contains('?')) return "succeeded";
+        if (Matches(@"\bi can (?:turn|set|change|adjust|dim|switch)\b[^?]*\bwould you like me to do that\?"))
+            return "ambiguous";
         if (Matches(@"^[^.!?]+\bor\b[^.!?]+\?")
             || Matches(@"(?:^|[.!—]\s+)(?:which\b|what (?:time|date|day|room|device|setting|level|percentage|should|did you (?:mean|have in mind))\b|what would you like (?:me )?to (?:do with|set|name|call|change|turn)\b)")
             || Matches(@"\bwould you like (?:me )?to [^?]+ instead\?")

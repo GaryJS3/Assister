@@ -58,18 +58,18 @@ internal sealed record DeviceFollowUp(HomeAssistantEntity[] Targets, ControlRequ
             var Match = Reversal.Match(Text);
             if (!Match.Success || Receipt == null || Receipt.Action != "turn_" + Match.Groups["previous"].Value ||
                 Match.Groups["power"].Value == Match.Groups["previous"].Value) return new([]);
-            var Lights = RoomLights(Cache.Snapshot(), Match.Groups["room"].Value);
-            if (Lights.Length != Receipt.EntityIds.Length || !Lights.All(Entity => Receipt.EntityIds.Contains(Entity.EntityId)))
+            var Current = RoomLights(Cache.Snapshot(), Match.Groups["room"].Value);
+            if (Current.Length != Receipt.EntityIds.Length || !Current.All(Entity => Receipt.EntityIds.Contains(Entity.EntityId)))
                 return new([]);
-            return new(Lights, new("turn_" + Match.Groups["power"].Value, "them"));
+            return new(Current, new("turn_" + Match.Groups["power"].Value, "them"));
         }
 
         var Selection = RoomSelection.Match(Text);
-        if (Selection.Success)
+        // "Main Lights" can be a device name in an offered pair. Only treat
+        // its first word as a room when the registry actually has that room.
+        if (Selection.Success && RoomLights(Cache.Snapshot(), Selection.Groups["room"].Value) is { Length: > 0 } Lights)
         {
             var Room = Selection.Groups["room"].Value;
-            var Lights = RoomLights(Cache.Snapshot(), Room);
-            if (Lights.Length == 0) return null;
             if (Selection.Groups["single"].Success && Lights.Length != 1) return new([]);
             if (Selection.Groups["both"].Success)
             {
@@ -102,7 +102,8 @@ internal sealed record DeviceFollowUp(HomeAssistantEntity[] Targets, ControlRequ
         if (Reply == Entity.EntityId) return true;
         if (Reply is "" or "light" or "lights" or "switch" or "fan" or "on" or "off") return false;
         var Name = LanguageParser.Noun(Entity.Name);
-        if (Name == Reply || Name == Reply + " " + Entity.Domain) return true;
+        if (Name == Reply || Name == Reply + " " + Entity.Domain ||
+            Entity.Domain == "light" && Reply.EndsWith(" light", StringComparison.Ordinal) && Name == Reply + "s") return true;
         if (Entity.AreaName == null) return false;
         var Prefix = LanguageParser.Normalize(Entity.AreaName) + " ";
         return Name == Prefix + Reply || Name == Prefix + Reply + " " + Entity.Domain;

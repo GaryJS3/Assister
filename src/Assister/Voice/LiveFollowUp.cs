@@ -68,7 +68,9 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
                 // The controller checks the corresponding IDs and pending action.
                 var Offered = " " + LiveSessionRules.Normalize(Answer) + " ";
                 var Choice = Regex.Replace(Words, @"^(?:the |please )| please$", "", RegexOptions.NonBacktracking);
-                if (Choice.Length > 0 && Choice.Split(' ').Length <= 6 && Offered.Contains(" " + Choice + " ", StringComparison.Ordinal))
+                if (Choice.Length > 0 && Choice.Split(' ').Length <= 6 &&
+                    (Offered.Contains(" " + Choice + " ", StringComparison.Ordinal) ||
+                     Choice.EndsWith(" light", StringComparison.Ordinal) && Offered.Contains(" " + Choice + "s ", StringComparison.Ordinal)))
                     return "clarification-option";
                 var Pair = Regex.Match(Choice, @"^both (?:the )?(?<room>[\p{L}\p{N}]+(?: [\p{L}\p{N}]+){0,3}) lights$", RegexOptions.NonBacktracking);
                 if (Pair.Success && Offered.Split(" " + Pair.Groups["room"].Value + " ", StringSplitOptions.None).Length >= 3 &&
