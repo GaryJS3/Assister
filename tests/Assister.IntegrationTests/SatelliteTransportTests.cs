@@ -25,8 +25,13 @@ public sealed class SatelliteTransportTests
         var Client = new SatelliteTransport.SatelliteTransportClient(Channel);
         using (var Unauthorized = Client.Connect())
         {
-            await Unauthorized.RequestStream.WriteAsync(new() { Type = "register", SatelliteId = "voice" });
-            var Error = await Assert.ThrowsAsync<RpcException>(async () => await Unauthorized.ResponseStream.MoveNext(CancellationToken.None));
+            // The server can reject the stream before the first write completes.
+            using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var Error = await Assert.ThrowsAsync<RpcException>(async () =>
+            {
+                await Unauthorized.RequestStream.WriteAsync(new() { Type = "register", SatelliteId = "voice" });
+                await Unauthorized.ResponseStream.MoveNext(Deadline.Token);
+            });
             Assert.Equal(StatusCode.Unauthenticated, Error.StatusCode);
         }
         using var Call = Client.Connect(new Metadata { { "authorization", "Bearer test-bridge-secret" } });
