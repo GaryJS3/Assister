@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Assister.Components.Services;
 
@@ -40,6 +41,8 @@ public class BlazorFormattingTests
     public void DatesCrossMidnightInTheBrowserZone()
     {
         var clock = new BrowserClock(); clock.Configure("America/New_York", "en-US");
-        Assert.Equal("11/4/2026 9:00 PM", clock.Format("2026-11-05T02:00:00Z"));
+        // ICU and Windows can use different spacing before the day period.
+        var expected = new DateTime(2026, 11, 4, 21, 0, 0).ToString("g", CultureInfo.GetCultureInfo("en-US"));
+        Assert.Equal(expected, clock.Format("2026-11-05T02:00:00Z"));
     }
 }
