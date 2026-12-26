@@ -15,6 +15,15 @@ public sealed class DeviceFollowUpTests
     private const string SetOffice = "Set the office lights to 100% I mean 50% I mean 5%";
     private const string Correct = "Actually, can you set it to 50%?";
 
+    [Fact]
+    public void OnlyTheFinalExplicitLevelCorrectionIsUsed()
+    {
+        var Intent = new IntentClassifier().Classify(SetOffice);
+        Assert.Equal(DirectIntentKind.SetBrightness, Intent?.Kind);
+        Assert.Equal("office lights", Intent?.Target);
+        Assert.Equal(5, Intent?.BrightnessPercent);
+    }
+
     [Theory]
     [InlineData("Acknowledge.")]
     [InlineData("Dismiss the alert.")]
@@ -120,6 +129,7 @@ public sealed class DeviceFollowUpTests
     [Theory]
     [InlineData("No, thank you.", "acknowledgement")]
     [InlineData("No thanks!", "acknowledgement")]
+    [InlineData("No, thank you, Jarvis. I appreciate it, though.", "acknowledgement")]
     [InlineData("Can you set the one reminder I have to 947 every night instead? No.", "clarification")]
     [InlineData("Could you turn off the kitchen lights? Never mind.", "clarification")]
     public async Task DecliningOrRetractingAnActionNeverExecutesIt(string Message, string Handler)

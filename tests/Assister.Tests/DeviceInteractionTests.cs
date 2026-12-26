@@ -574,6 +574,26 @@ public sealed class DeviceInteractionTests
     }
 
     [Fact]
+    public async Task RetractionClearsAnAnnouncementEvenWithoutAPendingDeviceChoice()
+    {
+        await using var App = await Fixture.Create();
+        var First = await App.Send("What lights are in the office?");
+        var Row = await App.Database.Conversations.SingleAsync();
+        var Context = JsonSerializer.Deserialize<DeviceConversationContext>(Row.DeviceContextJson)!;
+        Context.ClearDevicePrompt();
+        Context.Announcement = new("A message", ["Kitchen"], DateTimeOffset.UtcNow);
+        Row.DeviceContextJson = JsonSerializer.Serialize(Context);
+        await App.Database.SaveChangesAsync();
+        App.RecreateCoordinator();
+        var Reply = await App.Send("Never mind, Jarvis. I was distracted.", First.ConversationId);
+        Assert.Equal("cancelled", Reply.Outcome);
+        App.RecreateCoordinator();
+        var Saved = await App.Database.Conversations.SingleAsync();
+        Assert.Null(JsonSerializer.Deserialize<DeviceConversationContext>(Saved.DeviceContextJson)!.Announcement);
+        Assert.Empty(App.Actions.Calls);
+    }
+
+    [Fact]
     public async Task InterruptedDeliveryCannotReplayAConsumedChoice()
     {
         await using var App = await Fixture.Create();

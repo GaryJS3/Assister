@@ -80,16 +80,22 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result("I couldn't match that to a single ringing alert.", "unavailable", "satellite-acknowledgement");
         // A polite decline is not a new command. In particular, never let the
         // model repeat a reminder creation from the preceding turn.
-        if (LiveSessionRules.Normalize(Request.Message) is "no thank you" or "no thanks")
+        if (System.Text.RegularExpressions.Regex.IsMatch(LiveSessionRules.Normalize(Request.Message),
+            @"^no (?:thank you|thanks)(?: jarvis)?(?: i appreciate it(?: though)?)?$",
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking))
         {
             if (DeviceContext != null) DeviceContext.Announcement = null;
             return Result("Okay.", "succeeded", "acknowledgement");
         }
-        if (System.Text.RegularExpressions.Regex.IsMatch(IntentClassifier.Normalize(Request.Message),
+        var Stop = StopCommands.IsStop(Request.Message, out var Retracted);
+        if (Retracted || System.Text.RegularExpressions.Regex.IsMatch(IntentClassifier.Normalize(Request.Message),
             @"^(?:set|turn|switch|adjust|change|cancel|schedule|create|remind)\b.+\?\s+(?:no|never mind|nevermind|don't|do not)$",
             System.Text.RegularExpressions.RegexOptions.NonBacktracking))
+        {
+            if (DeviceContext != null) DeviceContext.Announcement = null;
             return Result("Okay. I didn't make that change.", "cancelled", "clarification");
-        if (StopCommands.IsStop(Request.Message))
+        }
+        if (Stop)
         {
             var Stopped = Satellites is not null && await Satellites.StopAsync(Request.SatelliteId, CancellationToken);
             return Result(Stopped ? "Stopped." : "There is no connected satellite to stop.", Stopped ? "succeeded" : "unavailable", "satellite-stop");
@@ -297,6 +303,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 }
                 return Result(Question, "ambiguous", "clarification");
             }
+            if (CurrentControl == null && Request.Documents is not { Count: > 0 }
+                && ConversationClarification.TryAnswer(Request.Message, History.Count != 0) is { } Reply)
+                return Result(Reply.Response, Reply.Outcome, Reply.Outcome == "ambiguous" ? "clarification" : "identity");
             if (LanguageModel is null) { return Result("I cannot handle that request yet.", "unmatched", "unhandled"); }
             try
             {

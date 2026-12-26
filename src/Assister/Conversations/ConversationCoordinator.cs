@@ -68,9 +68,10 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
                     .OrderByDescending(Row => Row.UpdatedAt).Take(32).ToListAsync(CancellationToken);
                 if (Candidates.FirstOrDefault(CanContinue) is { } Current &&
                     JsonSerializer.Deserialize<DeviceConversationContext>(Current.DeviceContextJson) is { } Context &&
-                    (Context.ReminderTime != null || Context.TimerChoices != null || Context.References.Length != 0 ||
+                    (Context.Announcement != null || Context.ReminderTime != null || Context.TimerChoices != null || Context.References.Length != 0 ||
                      Context.Pending != null || Context.CanCorrectLevel))
                 {
+                    Context.Announcement = null;
                     Context.ReminderTime = null;
                     Context.TimerChoices = null;
                     Context.ClearDevicePrompt();

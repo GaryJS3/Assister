@@ -1,0 +1,40 @@
+using System.Text.RegularExpressions;
+using Assister.Intents;
+
+namespace Assister.Voice;
+
+// These are replies to otherwise unhandled turns. They never create an
+// actionable choice, even if the next utterance is "yes" or a room name.
+internal static class ConversationClarification
+{
+    private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+
+    internal static NativeModuleResult? TryAnswer(string Message, bool HasHistory)
+    {
+        var Text = LanguageParser.Normalize(LiveSessionRules.WithoutWake(Message)).Replace('’', '\'');
+        if (Regex.IsMatch(Text, @"^(?:who (?:made|built|created|developed|programmed|designed) you|who (?:is|was) your (?:creator|developer)|who were you (?:made|created|built) by)$", Options))
+            return new("I'm Assister, a local voice assistant. I don't have a verified name for my creator.", "unavailable");
+        if (Regex.IsMatch(Text, @"^(?:when were you (?:created|built|made|developed)|what(?: is|'s) your (?:creation date|birthday)|how old are you)$", Options))
+            return new("I'm Assister. I don't have a verified creation date.", "unavailable");
+
+        static NativeModuleResult Ask(string Question) => new(Question, "ambiguous");
+        // A cancellation quoted inside continuing speech is not a selection
+        // of any particular timer, reminder or device.
+        if (Regex.IsMatch(Text, @"^[^.!?]+, cancel(?: that)?[.!?] .+", Options))
+            return Ask("Did you want me to stop, or was that part of the conversation?");
+        if (Regex.IsMatch(Text, @"^(?:hey|hi|okay|ok),? (?:guys|everyone|everybody|folks|team|kids)[,!.]? .+", Options))
+            return Ask("Did you want to make an announcement? If so, say what to announce and where.");
+        if (Regex.IsMatch(Text, @"^(?:(?:oh|wait|oh wait)[, ]+)?i (?:should(?: have|'ve)|wish (?:i had|i'd)) (?:brought|packed|taken|remembered) (?:my|the|a|an) [\p{L}\d'-]+(?: [\p{L}\d'-]+){0,4}$", Options))
+            return Ask("Would you like help with that, or were you thinking aloud?");
+
+        // Don't borrow a number from an older topic when a spoken calculation
+        // is missing an operand or the direction of the division is unclear.
+        if (Regex.IsMatch(Text, @"^(?:(?:i'm|i am|it's|it is) )?divided (?:by|into) [-+]?\d[\d,.]*$|^[-+]?\d[\d,.]* divided (?:by|into)$", Options))
+            return Ask("Which number should I divide, and by what number?");
+        if (Regex.IsMatch(Text, @"^(?:(?:it's|it is|that's|that is|i|i'm|i was|well)[, ]+)?(?:u+h+|u+m+|e+rm+)[,…]*$", Options))
+            return Ask("I only caught the beginning. Could you finish your thought?");
+        if (!HasHistory && Text is "yeah" or "yep" or "yes" or "yes please")
+            return Ask("What would you like me to do?");
+        return null;
+    }
+}

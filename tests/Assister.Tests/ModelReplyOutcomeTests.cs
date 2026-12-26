@@ -21,6 +21,7 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("Please specify the room and device.")]
     [InlineData("I’m not sure what you mean by that.")]
     [InlineData("I don't know what present you're referring to. Is there something I can help you with?")]
+    [InlineData("I don't know what present you're talking about. Can you tell me more?")]
     [InlineData("I need to clarify what 'red' refers to.")]
     [InlineData("Could you clarify what you meant? I can help with lights.")]
     [InlineData("What would you like me to do with them?")]
@@ -29,6 +30,8 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("Which switch did you mean?")]
     [InlineData("Do you mean the reading lamp or the overhead light?")]
     [InlineData("Could you repeat that?")]
+    [InlineData("I'm here. What light would you like me to change?")]
+    [InlineData("Sure. What room did you mean?")]
     public async Task MissingInformationIsReportedAsClarification(string Reply)
     {
         var (Result, Spoken) = await AskAsync("The lamp, please.", Reply);
@@ -51,6 +54,7 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("I’m not finding a daily counter, so I can’t report actual production.", "unavailable")]
     [InlineData("I'm sorry, but I can't help with that.", "unmatched")]
     [InlineData("I cannot do that.", "unmatched")]
+    [InlineData("I don't know who created me. What else can I help with?", "unavailable")]
     [InlineData("", "unavailable")]
     public async Task ARefusalOrUnavailableAnswerIsNotSuccess(string Reply, string Expected)
     {
@@ -72,6 +76,47 @@ public sealed class ModelReplyOutcomeTests
         var (Result, Spoken) = await AskAsync(Request, Reply);
         Assert.Equal("succeeded", Result.Outcome);
         Assert.Equal(Reply, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("Here. That's easier, right? There you go.", "I can't help with that.", "ambiguous")]
+    [InlineData("Okay. That's easier. Here you are.", "I'm sorry, but I can't do that. Is there anything else you'd like to do?", "ambiguous")]
+    [InlineData("Okay. That's easier. Can you help me?", "I can't help with that.", "unmatched")]
+    [InlineData("Okay. That's easier. Here you are.", "I can't do that. I don't have permission.", "unmatched")]
+    public async Task AskWhoWasAddressedOnlyForDialogueWithAnUnexplainedRefusal(string Input, string Reply, string Outcome)
+    {
+        var (Result, Spoken) = await AskAsync(Input, Reply);
+        Assert.Equal(Outcome, Result.Outcome);
+        Assert.Equal(Outcome == "unmatched" ? Reply : "Was that meant for me? If so, what would you like me to help with?", Result.Response);
+        Assert.Equal(Result.Response, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("If you tell me, I'll remember it for today.")]
+    [InlineData("Sure, I’ve saved that to memory.")]
+    [InlineData("I stored it for later.")]
+    public async Task NoMemoryPromiseIsSpokenWithoutAWrite(string Claim)
+    {
+        var (Result, Spoken) = await AskAsync("I have a present for you.", Claim);
+        Assert.Equal("unavailable", Result.Outcome);
+        Assert.DoesNotContain(Claim, Result.Response);
+        Assert.Equal(Result.Response, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("""{"status":"stored","id":"aa264d94-6d17-4dc5-9240-8b72908b71a4"}""", "succeeded")]
+    [InlineData("""{"status":"stored"}""", "unavailable")]
+    [InlineData("""{"status":123}""", "unavailable")]
+    [InlineData("""{"error":"refused"}""", "unavailable")]
+    public async Task MemorySuccessRequiresAnActualStorageReceipt(string Data, string Expected)
+    {
+        var Model = new ScriptedModel("I'll remember that.", Measurement: "memory_store");
+        var Stored = new Source("memory_store", Data);
+        var Result = await Loop(Model, new Source("ha_search", "[]"), Stored)
+            .RespondWithOutcomeAsync(new("Please remember my favorite tea is green."), [], default);
+        Assert.Equal(1, Stored.Calls);
+        Assert.Equal(Expected, Result.Outcome);
+        Assert.Equal(Expected == "succeeded", Result.Response == "I'll remember that.");
     }
 
     [Theory]

@@ -8,6 +8,14 @@ namespace Assister.Tools;
 
 public sealed class GoogleCalendarTool(string Name, CalendarStore Store, GoogleCalendarClient Client, CalendarDeletion Deletion) : IAssisterTool
 {
+    internal string? ConnectionIssue()
+    {
+        var Accounts = Store.Snapshot();
+        if (Accounts.Length == 0) return CalendarReadEvidence.NoAccount;
+        return Accounts.Any(Account => Account.Calendars.Any(Calendar => Calendar.Enabled))
+            ? null : CalendarReadEvidence.NoSubscription;
+    }
+
     public bool StateChanging => Name is "calendar_create" or "calendar_edit" or "calendar_delete";
     public static bool Relevant(string Text) => Regex.IsMatch(Text, @"\b(calendar|calendars|event|events|appointment|appointments|meeting|meetings|agenda)\b", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
     public LlmTool Definition => new(new(Name,
@@ -62,7 +70,9 @@ public sealed class GoogleCalendarTool(string Name, CalendarStore Store, GoogleC
         {
             var Page = await Client.Events(Account, Calendar, DateTimeOffset.Parse(Required("from")), DateTimeOffset.Parse(Required("to")), S("page"), Ct, 10);
             var Items = new JsonArray();
-            foreach (var Event in Page["items"]!.AsArray().OfType<JsonObject>())
+            if (Page["items"] is not JsonArray Events || Events.Any(Item => Item is not JsonObject))
+                return Output(new { error = "Invalid calendar event list." });
+            foreach (var Event in Events.OfType<JsonObject>())
             {
                 var Compact = new JsonObject();
                 foreach (var Field in new[] { "id", "etag", "summary", "start", "end", "location", "reminders", "recurringEventId", "status" })

@@ -163,7 +163,10 @@ public sealed class HouseholdMeasurements(HomeAssistantStateCache Cache, ToolBro
     public async Task<NativeModuleResult?> TryHandleAsync(UserRequest Request, DateTimeOffset Now, TimeZoneInfo Zone, CancellationToken Token, string? Preferred = null)
     {
         var Text = LanguageParser.Normalize(Request.Message);
-        var Extreme = RoomHistory(Text.Replace("'", "").Replace("’", ""));
+        var Words = Text.Replace("'", "").Replace("’", "");
+        if (CurrentWeather.Matches(Words))
+            return CurrentWeather.Read(Cache.Snapshot(), Configuration, Preferred);
+        var Extreme = RoomHistory(Words);
         if (Extreme.Success) return await RoomHistoryAsync(Request, Extreme, Now, Zone, Preferred, Token);
         var Match = Energy.Match(Text);
         if (Match.Success)

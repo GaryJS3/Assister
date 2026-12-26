@@ -4,6 +4,26 @@ Updated December 25, 2026. See [roadmap.md](roadmap.md) for planned work and [PR
 
 ## Current state
 
+### December 25, 2026 — conversational reply review
+
+Reviewed the 58 wording flags and two unmatched turns from the preceding
+replay. A question after a greeting or a complete answer can be appropriate.
+The review distinguishes those exchanges from missing details, unavailable
+data and claims unsupported by a tool result.
+
+Current local weather answers use the station temperature and the current
+weather state. An incomplete reading is labelled unavailable. Personal
+calendar queries require an account and a completed event read before
+reporting an empty schedule. An assistant reply promising to save a fact
+requires a storage receipt. A withdrawn request clears pending announcements
+as well as device choices. Incomplete calculations and remarks addressed to
+a group ask for clarification without authorizing a task.
+
+The review snapshot includes all 1,089 prior text requests and 21 read-only
+checks from the previous rollout. Alert responses and missing transcripts
+are counted separately. Simulated control results do not establish physical
+device behavior or whether the assistant was the intended listener.
+
 ### December 25, 2026 — follow-up and storage review
 
 The new export covers 1,089 text requests, 45 alert responses and 409 runs with

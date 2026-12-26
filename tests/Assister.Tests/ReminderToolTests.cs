@@ -50,7 +50,7 @@ public sealed class ReminderToolTests
     [InlineData("Change the reminder to 9 PM", true)]
     [InlineData("Can you remind me each evening?", true)]
     [InlineData("Put it on my calander", true)]
-    [InlineData("Check my calendar", false)]
+    [InlineData("Explain calendar invitations", false)]
     [InlineData("Explain solar power", false)]
     public async Task ToolsAreOfferedOnlyForSchedulingRequests(string Text, bool Expected)
     {
@@ -59,6 +59,19 @@ public sealed class ReminderToolTests
         var Model = new CapturingModel();
         await new ToolLoop(Model, Registry, new(Registry), Config).RespondAsync(new(Text), [], default);
         Assert.Equal(Expected ? ReminderTool.RequestedMutation(Text) is null ? 4 : 2 : 0, Model.Request!.Tools!.Count);
+    }
+
+    [Fact]
+    public async Task ReminderToolsCannotStandInForAMissingCalendarProvider()
+    {
+        var Config = new ConfigurationBuilder().Build();
+        var Registry = new ToolRegistry(new[] { "reminder_get", "reminder_create", "reminder_edit", "reminder_cancel" }
+            .Select(Name => new ReminderTool(Name, null!, Config)));
+        var Model = new CapturingModel();
+        var Result = await new ToolLoop(Model, Registry, new(Registry), Config)
+            .RespondWithOutcomeAsync(new("Check my calendar"), [], default);
+        Assert.Equal("unavailable", Result.Outcome);
+        Assert.Null(Model.Request);
     }
 
     [Fact]

@@ -5,20 +5,24 @@ namespace Assister.Voice;
 
 public static class StopCommands
 {
-    public static bool IsStop(string Text)
-    {
-        var Normalized = IntentClassifier.Normalize(Text);
-        if (Normalized is "cancel. sorry, i got distracted" or "oh, cancel. sorry, i got distracted") { return true; }
-        if (Normalized.StartsWith("please ", StringComparison.Ordinal)) { Normalized = Normalized[7..]; }
-        // Recognition can join background speech or an abandoned request to
-        // a separate dismissal. Never dispatch the clause before that dismissal.
-        // Require a sentence boundary or a repeated standalone cancellation,
-        // so questions about cancelling and commands with a named target still route.
-        if (Regex.IsMatch(Normalized,
-            @"(?:[.!?;…] |^cancel(?: that)?[,!?. ]+)(?:(?:no|actually|okay|ok|oh|jarvis),? )?(?:please )?cancel(?: that)?(?:,? please)?$",
-            RegexOptions.NonBacktracking)) return true;
-        return Regex.IsMatch(Normalized,
+    // A retracted utterance has no work to dispatch. In particular "cancel"
+    // here is not an instruction to cancel an existing timer or reminder.
+    private static readonly Regex Retraction = new(
+            @"^(?:(?:oh|okay|ok),? )?cancel(?: that)?[.!?,] sorry\b" +
+            @"|(?:^|[.!?;…] )(?:well,? )?(?:never mind|nevermind)(?:,? jarvis(?:[.!?]|$)|[.!,] stop$|$)" +
+            @"|(?:[.!?;…] |^cancel(?: that)?[,!?. ]+)(?:(?:no|actually|okay|ok|oh|jarvis),? )?(?:please )?cancel(?: that)?(?:,? please)?$",
+            RegexOptions.NonBacktracking);
+
+    private static readonly Regex Stop = new(
             @"^(?:(?:what|okay|ok|oh|actually|never mind)[?.,!]?\s+)?(?:please\s+)?(?:stop|cancel|canceled|cancelled|stop talking|stop speaking|cancel that)(?:[, ]+please)?$",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+            RegexOptions.NonBacktracking);
+
+    public static bool IsStop(string Text) => IsStop(Text, out _);
+
+    internal static bool IsStop(string Text, out bool Retracted)
+    {
+        var Words = IntentClassifier.Normalize(Text);
+        Retracted = Retraction.IsMatch(Words);
+        return Retracted || Stop.IsMatch(Words);
     }
 }

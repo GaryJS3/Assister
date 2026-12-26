@@ -19,8 +19,9 @@ internal static class DeviceReplyPolicy
             || Matches(@"\b(?:could|can|would) you (?:please )?(?:clarify|rephrase|specify|repeat|say that again|tell me (?:what|which|where|when)|give me (?:a (?:bit|little) )?more (?:context|detail))\b")
             || Matches(@"\bplease (?:clarify|rephrase|specify|repeat|choose|select|provide (?:a|the|more|your)|tell me (?:what|which|when|where))\b")
             || Matches(@"\bi (?:still )?need to know (?:what|which|when|where|how|the)\b")
-            || Matches(@"\bi (?:need to clarify|don't know|do not know) (?:what|which|who|where|when)\b[^.!?]*(?:referr?ing to|refers to|you mean|you want)\b")
+            || Matches(@"\bi (?:need to clarify|don't know|do not know) (?:what|which|who|where|when)\b[^.!?]*(?:referr?ing to|refers to|you mean|you want|you(?:'re| are) talking about)\b")
             || Matches(@"\bi (?:still )?need (?:a |the |more |some |your )?(?:time|date|location|name|room|device|context|details?|information)\b")
+            || Matches(@"\bwhat (?:lights?|lamps?|fans?|switch(?:es)?|devices?|rooms?|targets?) (?:do|did|should|would|are)\b[^?]*\?")
             || Matches(@"\b(?:which (?:one|of|should|would|do|did|[a-z]+ (?:do|did|should|would|or))|(?:did|do) you mean|are you (?:asking|referring))\b[^?]*\?"))
             return "ambiguous";
 
@@ -29,6 +30,7 @@ internal static class DeviceReplyPolicy
             return "unmatched";
 
         if (Matches(Opening + @"(?:i (?:can't|cannot|can not|couldn't|could not|was unable to|am unable to|failed to)|i'm unable to)\b")
+            || Matches(Opening + @"i (?:don't|do not) (?:know|have (?:specific |verified )?information (?:about|on))\b[^.!?]*(?:who|when|where|what|how)\b")
             || Matches(Opening + @"i (?:don't|do not) have (?:access|(?:any |the |that )?(?:information|data|permission))\b")
             || Matches(Opening + @"i (?:don't|do not) have [^.!?]+\btool(?:s| calls)? available\b")
             || Matches(@"\bi (?:don't|do not) have (?:a |the |any )?(?:[a-z]+ ){0,3}tools? to \w+")
@@ -58,6 +60,22 @@ internal static class DeviceReplyPolicy
             return "ambiguous";
         return "succeeded";
     }
+
+    // A future-tense promise is as misleading as a false receipt. Do not
+    // confuse retrieval ("I remember...") with a commitment to save a fact.
+    internal static bool ClaimsMemoryWrite(string? Reply) =>
+        !string.IsNullOrWhiteSpace(Reply) && Regex.IsMatch(Reply.Replace('’', '\''),
+            @"\bi(?:(?:'ll| will) (?:always )?remember (?:that|this|it|your|you)\b" +
+            @"|(?:'ve| have| just)? (?:saved|stored|added) [^.!?\n]*\b(?:memory|memories)\b" +
+            @"|(?:'ve| have)? (?:saved|stored) (?:that|this|it) (?:for (?:you|later)|as a preference)\b)", Options);
+
+    // Only replace a bare refusal when the transcript looks like several
+    // pieces of dialogue and there is no clear request to the assistant.
+    internal static bool UnaddressedDialogue(string Request, string Reply) =>
+        Regex.IsMatch(Request.Trim(), @"^(?:here|there|well|oh|yeah|okay|wait)[.!?]\s+.+[.!?]\s+.+", Options)
+        && !Regex.IsMatch(Request, @"\b(?:jarvis|assister|please|(?:can|could|will|would) you|help me|tell me|show me|remind|announce|broadcast)\b", Options)
+        && Regex.IsMatch(Reply.Trim().Replace('’', '\''),
+            @"^(?:(?:i'm )?sorry[,!.\s]+(?:but )?)?i (?:can't|cannot) (?:do that|help with that)\.?(?: is there anything else [^?]*\?)?$", Options);
 
     internal static bool MightReferToControl(string Request) => Regex.IsMatch(Request,
         @"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness|volume)\b|\b(?:set|dim|turn|adjust|change)\b[^.!?]*(?:\d\s*(?:%|percent\b)|\b(?:on|off)\b)", Options);
