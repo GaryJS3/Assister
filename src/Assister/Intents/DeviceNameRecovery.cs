@@ -39,8 +39,15 @@ public sealed class DeviceNameRecovery(ILanguageModel Model, IEntityResolver Res
                 new("user", JsonSerializer.Serialize(Input))], ToolChoice: "none"), Timeout.Token);
             if (Response.ToolCalls.Count > 0 || Response.FinishReason != "stop" || Response.Content?.Length is not (> 0 and <= 1024))
             { Step.Complete("invalid-response"); return null; }
-            using var Json = JsonDocument.Parse(Response.Content);
-            if (Json.RootElement.ValueKind != JsonValueKind.Object || !Json.RootElement.TryGetProperty("target", out var Target) || Target.ValueKind != JsonValueKind.String
+            // Some local models wrap their only JSON object in a Markdown code
+            // fence. Accept one complete block, never extract JSON from prose.
+            var Content = Response.Content.Trim().ReplaceLineEndings("\n");
+            if (Content.StartsWith("```json\n", StringComparison.OrdinalIgnoreCase) && Content.EndsWith("\n```", StringComparison.Ordinal)
+                && Content.Length > 12)
+                Content = Content[8..^4];
+            using var Json = JsonDocument.Parse(Content);
+            if (Json.RootElement.ValueKind != JsonValueKind.Object || Json.RootElement.EnumerateObject().Count() != 1 ||
+                !Json.RootElement.TryGetProperty("target", out var Target) || Target.ValueKind != JsonValueKind.String
                 || Target.GetString() is not { Length: > 0 and <= 256 } Name)
             { Step.Complete("not-found"); return null; }
             var Suggested = Resolver.Resolve(Intent with { Target = Name }, Request.Area, Snapshot);

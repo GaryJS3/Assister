@@ -1,0 +1,16 @@
+[
+  { "name": "light", "text": "Hey Jarvis, turn the desk light off", "expected": "builtin-turn-off", "target": "desk light" },
+  { "name": "level", "text": "Set living room light to 100.", "expected": "builtin-brightness", "target": "living room light", "percent": 100 },
+  { "name": "fan", "text": "Set the office fan speed to 50%.", "expected": "builtin-fan-speed", "percent": 50 },
+  { "name": "query", "text": "What's the temperature in the office?", "expected": "builtin-temperature" },
+  { "name": "time", "text": "What time is it?", "expected": "builtin-time" },
+  { "name": "timer", "text": "Set a pasta timer for 10 minutes", "expected": "timer-route" },
+  { "name": "reminder", "text": "Remind me in ten minutes to stretch", "expected": "reminder-route" },
+  { "name": "stop", "text": "Stop", "overlap": true, "expected": "Stop" },
+  { "name": "silence", "text": "Stop talking", "overlap": true, "expected": "Silence" },
+  { "name": "withdrawn", "text": "Turn off the lights, never mind Jarvis", "expected": "Stop" },
+  { "name": "overlap", "text": "Turn on the lights", "overlap": true, "expected": "Ignore" },
+  { "name": "addressed", "text": "Jarvis, turn on the lights", "overlap": true, "expected": "builtin-turn-on" },
+  { "name": "backchannel", "text": "Mm-hmm", "overlap": true, "expected": "Ignore" },
+  { "name": "knowledge", "text": "What is the capital of France?", "expected": "unmatched" }
+]

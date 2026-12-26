@@ -10,6 +10,8 @@ services:
       - assister-data:/data
     environment:
       Assister__DataPath: /data
+      OfficeOutput__DeviceId: ${OFFICE_OUTPUT_DEVICE_ID:-}
+      OfficeOutput__Token: ${OFFICE_OUTPUT_TOKEN:-}
       ClientUpdates__UploadToken: ${CLIENT_UPDATES_UPLOAD_TOKEN:-}
       RichClients__Clients__web__Token: ${ASSISTER_DEV_CLIENT_TOKEN:-}
       RichClients__Clients__web__Owner: ${ASSISTER_DEV_CLIENT_OWNER:-gary}

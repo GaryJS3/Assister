@@ -11,6 +11,18 @@ using Microsoft.EntityFrameworkCore;
 using Assister.Updates;
 
 var Builder = WebApplication.CreateBuilder(args);
+// Allow the existing persistent data mount to supply household settings without
+// changing the Compose environment. Explicit environment settings take priority.
+var HouseholdFile = Path.Combine(Path.GetFullPath(Builder.Configuration["Assister:DataPath"] ?? "data"), "household.json");
+if (File.Exists(HouseholdFile))
+{
+    using var Input = File.OpenRead(HouseholdFile);
+    var Household = new ConfigurationBuilder().AddJsonStream(Input).Build();
+    Builder.Configuration.AddInMemoryCollection(Household.AsEnumerable().Where(Item =>
+        Item.Value != null && Builder.Configuration[Item.Key] == null &&
+        (Item.Key.StartsWith("Briefings:", StringComparison.OrdinalIgnoreCase) ||
+         Item.Key.StartsWith("NativeRooms:", StringComparison.OrdinalIgnoreCase))).ToArray());
+}
 Builder.Logging.ClearProviders();
 Builder.Logging.AddJsonConsole();
 Builder.Services.AddAssisterServices();
@@ -48,6 +60,7 @@ App.UseStaticFiles();
 App.MapStaticAssets();
 App.UseWebSockets();
 App.MapNativeEchoProbe();
+OfficeOutput.Map(App);
 App.Use(async (Context, Next) =>
 {
     var Request = Context.Request;
@@ -87,6 +100,7 @@ await using (var Scope = App.Services.CreateAsyncScope())
         await Database.Database.CloseConnectionAsync();
     }
     await Database.Database.MigrateAsync();
+    Scope.ServiceProvider.GetRequiredService<SatelliteManager>().RestoreAlerts();
     await Scope.ServiceProvider.GetRequiredService<IntentStore>().InitializeAsync(CancellationToken.None);
     var SatelliteId = Builder.Configuration["EspHome:SatelliteId"];
     if (!string.IsNullOrWhiteSpace(SatelliteId) && !await Database.Satellites.AnyAsync(Row => Row.Id == SatelliteId))
@@ -125,45 +139,7 @@ App.MapGet("/api/status", async (AssisterDbContext Database, HomeAssistantClient
         ImplementationMilestone = 6
     });
 });
-App.MapPost("/api/test/message", async (UserRequest Request, IRequestCoordinator Coordinator, RunStore Store,
-    VoicePipelinePolicy Policy, CancellationToken CancellationToken) =>
-{
-    var Voice = Request.VoiceTrace;
-    using var Run = RunTracing.BeginRun(Store, Voice is null ? "debug" : "voice", Request.SatelliteId, Request.Area,
-        Voice?.SessionId, Request.ConversationId, Request.Message);
-    if (Voice is not null)
-    {
-        using (var Recognition = RunTracing.Start("SpeechToText", "Live transcript import",
-            $"The live host reported {Voice.RecognitionMilliseconds} ms for the primary transcription."))
-        {
-            Recognition.Metadata(new { Voice.Session, Voice.Reply, Voice.Language, Voice.RecognitionMilliseconds });
-            Recognition.Output(new { text = Voice.Transcript });
-            Recognition.Complete();
-        }
-        using (var Routing = RunTracing.Start("VoiceRouting", "Live voice routing",
-            "Compare stop verification, wake phrase removal and follow-up expansion with the text sent to the controller."))
-        {
-            Routing.Input(new { Voice.Transcript, Voice.VerifiedText });
-            Routing.Output(new { Voice.RoutedText, controllerText = Request.Message });
-            Routing.Metadata(new { Voice.Decision, verificationChanged = Voice.Transcript != Voice.VerifiedText,
-                routingChanged = Voice.VerifiedText != Voice.RoutedText, coordinatorChanged = Voice.RoutedText != Request.Message });
-            Routing.Complete();
-        }
-        Request = Request with { VoiceTrace = null };
-    }
-    using (var Input = RunTracing.Start("Input", "Text input", "Text received by the controller before conversation and intent processing."))
-    {
-        Input.Metadata(new { Request.SatelliteId, Request.Area, Request.ConversationId });
-        Input.Output(new { text = Request.Message });
-        Input.Complete();
-    }
-    var Windows = Voice is null ? null : await Policy.WindowsAsync(Request.SatelliteId, CancellationToken);
-    var Result = await Coordinator.ProcessAsync(Request, CancellationToken);
-    if (Windows is not null) Result = Result with { FollowUp = Windows };
-    RunTracing.Response(Result.Response, Result.SpokenResponse ?? VoiceFormatter.Format(Result.Response), Result.Outcome, Result.HandledBy, Result.ConversationId);
-    Run.Complete(Result.Outcome);
-    return Result.Outcome == "invalid-request" ? Results.BadRequest(Result) : Results.Ok(Result);
-});
+LiveVoiceEndpoints.Map(App);
 App.MapPost("/api/homeassistant/cache/rebuild", async (HomeAssistantClient HomeAssistant, HomeAssistantStateCache Cache, CancellationToken Token) =>
 {
     return await HomeAssistant.RequestCacheRebuildAsync(Token)

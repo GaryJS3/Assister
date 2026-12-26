@@ -12,6 +12,35 @@ namespace Assister.Tests;
 public sealed class EchoMuseTests
 {
     [Fact]
+    public async Task StopDuringCueRenderingPreventsALateToneAndASecondStop()
+    {
+        using var Audio = new VoiceAudioStore();
+        var Sent = new List<string>();
+        var Device = new EchoMuseConnection("device", "logical", "Office", null, (Value, _) =>
+        {
+            var Type = Message(Value).GetProperty("type").GetString()!;
+            Sent.Add(Type);
+            if (Type == "tone") throw new IOException("A cancelled turn cannot play a tone.");
+            return Task.CompletedTask;
+        }, Audio, Config, new SatelliteManager()) { FeedbackPlaybackSupported = true };
+        using var Turn = Device.Start("first", "jarvis", default)!;
+        var Render = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<AudioChunk> Cue()
+        {
+            await Render.Task;
+            yield return new(new byte[320], 16000, 2, 1);
+        }
+        var Playing = Turn.PlayToneAsync(Cue(), default);
+        await Device.SendEventAsync(new("stop-playback"), default);
+        Render.SetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Playing);
+        Assert.Equal(["turn_cancel"], Sent);
+        Device.Release(Turn);
+        using var Next = Device.Start("second", "jarvis", default);
+        Assert.NotNull(Next);
+    }
+
+    [Fact]
     public async Task SilentAcknowledgementTurnWaitsForCleanupBeforeReopening()
     {
         using var Audio = new VoiceAudioStore();

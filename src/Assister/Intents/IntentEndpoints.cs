@@ -30,14 +30,14 @@ public static class IntentEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { error = "This intent changed. Reload before saving." }); }
             catch (DbUpdateException) { return Results.Conflict(new { error = "The intent could not be saved. Reload and try again." }); }
         });
-        Api.MapDelete("/{id}", async (string Id, long Version, AssisterDbContext Database, CancellationToken Token) =>
+        Api.MapDelete("/{id}", async (string Id, long Version, AssisterDbContext Database, IntentCatalogCache Cache, CancellationToken Token) =>
         {
             if (Id.StartsWith("builtin-", StringComparison.Ordinal) || Id == "catalog-initialized") { return Results.BadRequest(new { error = "Disable a built-in instead of deleting it." }); }
             var Row = await Database.IntentDefinitions.SingleOrDefaultAsync(Row => Row.Id == Id, Token);
             if (Row is null) { return Results.NotFound(); }
             if (Row.Version != Version) { return Results.Conflict(new { error = "This intent changed. Reload before deleting it." }); }
             Database.IntentDefinitions.Remove(Row);
-            try { await Database.SaveChangesAsync(Token); return Results.NoContent(); }
+            try { await Database.SaveChangesAsync(Token); Cache.Invalidate(); return Results.NoContent(); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { error = "This intent changed. Reload before deleting it." }); }
         });
         Api.MapPost("/inspect", async (IntentInspectRequest Request, IntentWorkbench Workbench, CancellationToken Token) =>

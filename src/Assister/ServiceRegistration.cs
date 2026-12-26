@@ -56,6 +56,7 @@ public static class ServiceRegistration
         Services.AddTransient<IIntegrationIntentExecutor, HomeAssistantIntentExecutor>();
         Services.AddTransient<IIntegrationIntentExecutor, AssisterIntentExecutor>();
         Services.AddTransient<IntegrationActionDispatcher>();
+        Services.AddSingleton<IntentCatalogCache>();
         Services.AddScoped<IntentStore>();
         Services.AddScoped<IIntentEngine, IntentEngine>();
         Services.AddScoped<IntentWorkbench>();
@@ -70,9 +71,13 @@ public static class ServiceRegistration
         Services.AddTransient<ToolBroker>();
         Services.AddTransient<ToolRegistry>();
         Services.AddScoped<LocalStore>();
+        Services.AddScoped<Assister.Modules.Briefings.HouseholdMeasurements>();
+        Services.AddScoped<Assister.Modules.Briefings.DailyBriefing>();
+        Services.AddHostedService<Assister.Modules.Briefings.BriefingScheduler>();
         Services.AddScoped<TimerIntentHandler>();
         Services.AddScoped<Assister.Modules.Reminders.ReminderIntentHandler>();
         Services.AddHostedService<Assister.Modules.Reminders.ReminderScheduler>();
+        Services.AddSingleton<AlertLedger>();
         Services.AddSingleton<SatelliteManager>();
         Services.AddScoped<SatelliteConfiguration>();
         Services.AddSingleton<Assister.Voice.ToneCatalog>();

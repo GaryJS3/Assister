@@ -41,9 +41,17 @@
         <article class="panel">
             <h3>@item.Text("message")</h3>
             <p class="muted">@Schedule(item) · @item.Text("importance")</p>
-            <p class="subtle">Next: @Api.Date(item,"nextDueAt") (your local time)</p>
+            @if(item.Flag("paused")){
+                <p class="subtle">@(item.Text("resumeAt").Length > 0 ? "Paused until " + Api.Date(item,"resumeAt") : "Paused")</p>
+            }else{
+                <p class="subtle">Next: @Api.Date(item,"nextDueAt") (your local time)</p>
+            }
             <p class="subtle">Destination: @Destination(item.Text("satelliteId"))</p>
-            <div class="actions"><button disabled="@(busy||creating||editing is not null)" @onclick="()=>Edit(item)">Edit</button><button class="danger" disabled="@busy" @onclick="()=>Remove(item)">Remove</button></div>
+            <div class="actions">
+                <button disabled="@(busy||creating||editing is not null)" @onclick="()=>Edit(item)">Edit</button>
+                <button disabled="@(busy||creating||editing is not null)" @onclick="()=>TogglePause(item)">@(item.Flag("paused") ? "Resume" : "Pause")</button>
+                <button class="danger" disabled="@busy" @onclick="()=>Remove(item)">Remove</button>
+            </div>
         </article>}
     }
     </div>
@@ -109,6 +117,19 @@
         if(editing is null)await Api.Post("/api/reminders",payload);else await Api.Put("/api/reminders/"+Uri.EscapeDataString(editing),payload);
         Reset();await Load();notice="Reminder saved.";
         }catch(Exception ex){notice=ex.Message;error=true;}finally{busy=false;}}
+    async Task TogglePause(JsonElement item)
+    {
+        busy=true;
+        try
+        {
+            var resume=item.Flag("paused");
+            await Api.Post("/api/reminders/"+Uri.EscapeDataString(item.Text("id"))+(resume ? "/resume" : "/pause"));
+            await Load();
+            if(!error)notice=resume ? "Reminder resumed." : "Reminder paused.";
+        }
+        catch(Exception ex){notice=ex.Message;error=true;}
+        finally{busy=false;}
+    }
     async Task Remove(JsonElement i){if(!await Api.Confirm("Remove reminder: "+i.Text("message")+"?"))return;busy=true;try{
         await Api.Delete("/api/reminders/"+Uri.EscapeDataString(i.Text("id")));if(editing==i.Text("id"))Reset();await Load();notice="Reminder removed.";
         }catch(Exception ex){notice=ex.Message;error=true;}finally{busy=false;}}

@@ -5,7 +5,8 @@ namespace Assister.Modules.Reminders;
 
 public sealed record ReminderInput(string Message, string SatelliteId, int Hour, int Minute, int? Weekday, string? TimeZone,
     bool? OneTime = null, DateTimeOffset? DueAt = null, string? Importance = null);
-public sealed record ReminderItem(string Id, string Message, string SatelliteId, string TimeZone, int Hour, int Minute, int? Weekday, DateTimeOffset NextDueAt, bool OneTime = false, string Importance = "acknowledge");
+public sealed record ReminderItem(string Id, string Message, string SatelliteId, string TimeZone, int Hour, int Minute, int? Weekday, DateTimeOffset NextDueAt, bool OneTime = false, string Importance = "acknowledge",
+    bool Paused = false, DateTimeOffset? ResumeAt = null);
 
 public static class ReminderEndpoints
 {
@@ -14,7 +15,13 @@ public static class ReminderEndpoints
         App.MapGet("/api/reminders", async (int? Offset, LocalStore Store, IConfiguration Config, CancellationToken Token) =>
         {
             if (Offset is < 0) { return Results.BadRequest(new { Error = "Offset must be nonnegative." }); }
-            var Rows = await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' ORDER BY NextDueAt,Id LIMIT 100 OFFSET $p0", Token, Offset ?? 0);
+            var Rows = await Store.QueryAsync("""
+                SELECT r.Id,r.Message,r.SatelliteId,r.TimeZone,r.Hour,r.Minute,r.Weekday,r.NextDueAt,
+                    COALESCE(p.OneTime,0),COALESCE(p.Importance,'acknowledge'),s.ReminderId,s.ResumeAt
+                FROM Reminders r LEFT JOIN ReminderPolicies p ON p.ReminderId=r.Id
+                LEFT JOIN ReminderPauses s ON s.ReminderId=r.Id WHERE r.Status='active'
+                ORDER BY r.NextDueAt,r.Id LIMIT 100 OFFSET $p0
+                """, Token, Offset ?? 0);
             return Results.Ok(new { Items = Rows.Select(Item), DefaultTimeZone = Config["Assister:TimeZone"] ?? "America/New_York" });
         });
         App.MapPost("/api/reminders", async (ReminderInput Input, LocalStore Store, IConfiguration Config, CancellationToken Token) =>
@@ -58,6 +65,10 @@ public static class ReminderEndpoints
             await Transaction.CommitAsync(Token);
             return Updated == 0 ? Results.Conflict(new { Error = "Reminder changed or the target satellite has 100 reminders. Refresh and try again." }) : Results.NoContent();
         });
+        App.MapPost("/api/reminders/{id:guid}/pause", async (Guid Id, LocalStore Store, CancellationToken Token) =>
+            await ReminderPauses.SetAsync(Store, true, DateTimeOffset.UtcNow, Token, DashboardId: Id) == 0 ? Results.NotFound() : Results.NoContent());
+        App.MapPost("/api/reminders/{id:guid}/resume", async (Guid Id, LocalStore Store, CancellationToken Token) =>
+            await ReminderPauses.SetAsync(Store, false, DateTimeOffset.UtcNow, Token, DashboardId: Id) == 0 ? Results.NotFound() : Results.NoContent());
         App.MapDelete("/api/reminders/{id:guid}", async (Guid Id, LocalStore Store, CancellationToken Token) =>
             await Store.ExecuteAsync("UPDATE Reminders SET Status='cancelled' WHERE Id=$p0 AND Status='active'", Token, Id.ToString()) == 0 ? Results.NotFound() : Results.NoContent());
     }
@@ -67,7 +78,8 @@ public static class ReminderEndpoints
 
     internal static ReminderItem Item(string[] Row) => new(Row[0], Row[1], Row[2], Row[3], int.Parse(Row[4], CultureInfo.InvariantCulture),
         int.Parse(Row[5], CultureInfo.InvariantCulture), Row[6] == "" ? null : int.Parse(Row[6], CultureInfo.InvariantCulture),
-        DateTimeOffset.FromUnixTimeSeconds(long.Parse(Row[7], CultureInfo.InvariantCulture)), Row.Length > 8 && Row[8] == "1", Row.Length > 9 ? Row[9] : "acknowledge");
+        DateTimeOffset.FromUnixTimeSeconds(long.Parse(Row[7], CultureInfo.InvariantCulture)), Row.Length > 8 && Row[8] == "1", Row.Length > 9 ? Row[9] : "acknowledge",
+        Row.Length > 10 && Row[10].Length > 0, Row.Length > 11 && Row[11].Length > 0 ? DateTimeOffset.FromUnixTimeSeconds(long.Parse(Row[11], CultureInfo.InvariantCulture)) : null);
 
     internal static string? Validate(ReminderInput Input, IConfiguration Config, out TimeZoneInfo? Zone)
     {

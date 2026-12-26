@@ -25,9 +25,15 @@ public sealed class ReminderScheduler(IServiceScopeFactory Scopes, SatelliteMana
 
     public async Task TickAsync(LocalStore Store, ITextToSpeechProvider Speech, DateTimeOffset Now, CancellationToken Token)
     {
+        await ReminderPauses.ResumeDueAsync(Store, Now, Token);
+        foreach (var Id in Satellites.RingingReminderIds())
+        {
+            if ((await Store.QueryAsync("SELECT 1 FROM Reminders WHERE Id=$p0 AND Status IN ('active','completed')", Token, Id)).Count == 0)
+                await Satellites.ClearReminderAsync(Id, Token);
+        }
         if (Rich is not null)
         {
-            var Rows = await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' AND SatelliteId LIKE 'client-conversation-%' AND NextDueAt <= $p0 ORDER BY NextDueAt,Id LIMIT 100", Token, Now.ToUnixTimeSeconds());
+            var Rows = await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' AND NOT EXISTS (SELECT 1 FROM ReminderPauses WHERE ReminderId=Reminders.Id) AND SatelliteId LIKE 'client-conversation-%' AND NextDueAt <= $p0 ORDER BY NextDueAt,Id LIMIT 100", Token, Now.ToUnixTimeSeconds());
             foreach (var Row in Rows)
             {
                 Token.ThrowIfCancellationRequested();
@@ -52,13 +58,20 @@ public sealed class ReminderScheduler(IServiceScopeFactory Scopes, SatelliteMana
         foreach (var Id in Satellites.ConnectedIds)
         {
             if (Satellites.IsBusy(Id) || !Satellites.State(Id).Capabilities.AnnouncementPlayback) { continue; }
-            Candidates.AddRange(await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' AND SatelliteId=$p0 AND NextDueAt <= $p1 ORDER BY NextDueAt LIMIT 1", Token, Id, Now.ToUnixTimeSeconds()));
+            Candidates.AddRange(await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' AND NOT EXISTS (SELECT 1 FROM ReminderPauses WHERE ReminderId=Reminders.Id) AND SatelliteId=$p0 AND NextDueAt <= $p1 ORDER BY NextDueAt LIMIT 1", Token, Id, Now.ToUnixTimeSeconds()));
         }
         foreach (var Batch in Candidates.Chunk(4))
         {
             var Deliveries = Batch.Select(async Row =>
             {
-                try { return (Row, Delivered: await Satellites.AnnounceAsync(Row[2], "Reminder: " + Row[1] + ".", Speech, Token, Importance: Enum.Parse<AnnouncementImportance>(Row[9].Replace("high-importance", "HighImportance"), true))); }
+                try
+                {
+                    var Due = long.Parse(Row[7], CultureInfo.InvariantCulture);
+                    await Satellites.ClearReminderAsync(Row[0], Token, ExceptDue: Due);
+                    var Target = new AlertTarget("reminder", Row[1]) { ScheduleId = Row[0], DueAt = Due, NextDueAt = Following(Row, Now) };
+                    return (Row, Delivered: await Satellites.AnnounceAsync(Row[2], "Reminder: " + Row[1] + ".", Speech, Token,
+                        Target: Target, Importance: Enum.Parse<AnnouncementImportance>(Row[9].Replace("high-importance", "HighImportance"), true)));
+                }
                 catch (OperationCanceledException) when (Token.IsCancellationRequested) { throw; }
                 catch (Exception Error)
                 {
@@ -74,22 +87,27 @@ public sealed class ReminderScheduler(IServiceScopeFactory Scopes, SatelliteMana
                     Deliveries.Remove(Finished);
                     var (Row, Delivered) = await Finished;
                     if (!Delivered) { continue; }
-                    var Schedule = new ReminderSchedule(int.Parse(Row[4], CultureInfo.InvariantCulture), int.Parse(Row[5], CultureInfo.InvariantCulture),
-                        Row[6].Length == 0 ? null : (DayOfWeek)int.Parse(Row[6], CultureInfo.InvariantCulture));
-                    var Next = Schedule.Next(DateTimeOffset.UtcNow > Now ? DateTimeOffset.UtcNow : Now, TimeZoneInfo.FindSystemTimeZoneById(Row[3]));
                     await Store.ExecuteAsync("UPDATE Reminders SET NextDueAt=$p0,Status=CASE WHEN COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0)=1 THEN 'completed' ELSE 'active' END WHERE Id=$p1 AND Status='active' AND NextDueAt=$p2",
-                        Token, Next.ToUnixTimeSeconds(), Row[0], long.Parse(Row[7], CultureInfo.InvariantCulture));
+                        Token, Following(Row, Now), Row[0], long.Parse(Row[7], CultureInfo.InvariantCulture));
                 }
             }
             finally { await Task.WhenAll(Deliveries); }
         }
     }
 
-    private readonly Dictionary<(string Reminder, long Due), SatelliteManager.AnnouncementBroadcast> Broadcasts = new();
+    private static long Following(string[] Row, DateTimeOffset Now)
+    {
+        var Schedule = new ReminderSchedule(int.Parse(Row[4], CultureInfo.InvariantCulture), int.Parse(Row[5], CultureInfo.InvariantCulture),
+            Row[6].Length == 0 ? null : (DayOfWeek)int.Parse(Row[6], CultureInfo.InvariantCulture));
+        var Current = DateTimeOffset.UtcNow;
+        return Schedule.Next(Current > Now ? Current : Now, TimeZoneInfo.FindSystemTimeZoneById(Row[3])).ToUnixTimeSeconds();
+    }
+
+    private Dictionary<(string Reminder, long Due), SatelliteManager.AnnouncementBroadcast> Broadcasts => Satellites.ReminderBroadcasts;
 
     private async Task BroadcastsAsync(LocalStore Store, ITextToSpeechProvider Speech, DateTimeOffset Now, CancellationToken Token)
     {
-        var Rows = await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' AND SatelliteId='all' AND NextDueAt <= $p0 ORDER BY NextDueAt LIMIT 100", Token, Now.ToUnixTimeSeconds());
+        var Rows = await Store.QueryAsync("SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders WHERE Status='active' AND NOT EXISTS (SELECT 1 FROM ReminderPauses WHERE ReminderId=Reminders.Id) AND SatelliteId='all' AND NextDueAt <= $p0 ORDER BY NextDueAt LIMIT 100", Token, Now.ToUnixTimeSeconds());
         foreach (var Row in Rows)
         {
             var Due = long.Parse(Row[7], CultureInfo.InvariantCulture);
@@ -146,7 +164,8 @@ public sealed class ReminderScheduler(IServiceScopeFactory Scopes, SatelliteMana
                 try
                 {
                     if (await Satellites.AnnounceAsync(Target[0], "Reminder: " + Row[2] + ".", Speech, Token,
-                        Importance: Enum.Parse<AnnouncementImportance>(Row[3].Replace("high-importance", "HighImportance"), true), Broadcast: Broadcast))
+                        Importance: Enum.Parse<AnnouncementImportance>(Row[3].Replace("high-importance", "HighImportance"), true),
+                        Broadcast: Broadcast, Target: new("reminder", Row[2]) { ScheduleId = Row[0], DueAt = Due }))
                         await Store.ExecuteAsync("UPDATE ReminderBroadcastDeliveries SET Delivered=1 WHERE ReminderId=$p0 AND DueAt=$p1 AND SatelliteId=$p2", Token, Row[0], Due, Target[0]);
                 }
                 catch (OperationCanceledException) when (Token.IsCancellationRequested) { throw; }

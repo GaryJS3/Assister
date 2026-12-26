@@ -114,17 +114,17 @@ public sealed class RichClientTests
         Assert.Equal(HttpStatusCode.NotFound, Missing.StatusCode);
         using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var Conversation = await Client.CreateConversationAsync();
-        async Task<string> Send(string Text)
+        async Task<string> Send(string Text, string Expected = "completed")
         {
             var Request = await Client.SubmitAsync(Conversation.Id, Text, Guid.NewGuid().ToString(), Deadline.Token);
             var Final = await WaitTerminal(Http, Request.Id, Deadline.Token);
-            Assert.Equal("completed", Final.Status); return Final.Response;
+            Assert.Equal(Expected, Final.Status); return Final.Response;
         }
         Assert.Contains("Queued announcement for device group Upstairs", await Send("announce alarm to group Upstairs: Dinner is ready"));
         Assert.Contains("on device group Upstairs", await Send("set a tea timer for 1 hour on group Upstairs"));
         Assert.Contains("on device group Upstairs", await Send("set a toast timer for 30 minutes on group Upstairs"));
         Assert.Contains("Cancelled", await Send("cancel the toast timer"));
-        Assert.Contains("unavailable", await Send("set a timer for 1 hour on group Unknown"));
+        Assert.Contains("unavailable", await Send("set a timer for 1 hour on group Unknown", "failed"));
         await using (var Scope = App.Services.CreateAsyncScope())
         {
             var Store = Scope.ServiceProvider.GetRequiredService<Assister.Persistence.LocalStore>();

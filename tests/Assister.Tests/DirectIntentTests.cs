@@ -151,6 +151,8 @@ public sealed class DirectIntentTests
     [InlineData("{\"target\":\"Invented Light\"}")]
     [InlineData("{\"target\":\"Desk light\"}")]
     [InlineData("[]")]
+    [InlineData("{\"target\":\"Kitchen counter\",\"target\":\"Kitchen counter\"}")]
+    [InlineData("{\"target\":\"Kitchen counter\",\"action\":\"turn_on\"}")]
     public async Task InvalidOrAmbiguousRecoveryNeverStoresAnAction(string Reply)
     {
         var (_, Fake, Cache) = Create();
@@ -161,6 +163,26 @@ public sealed class DirectIntentTests
         var Result = await Coordinator.ProcessWithHistoryAsync(new("turn on DenLite"), [], default, DeviceContext: Context);
         Assert.Equal(Reply == "not json" ? "unavailable" : "not-found", Result.Outcome);
         Assert.Null(Context.Pending);
+        Assert.Empty(Fake.Calls);
+    }
+
+    [Theory]
+    [InlineData("```json\n{\"target\":\"Kitchen counter\"}\n```", "ambiguous")]
+    [InlineData("  ```JSON\r\n{\"target\":\"Kitchen counter\"}\r\n``` ", "ambiguous")]
+    [InlineData("```json\n{\"target\":null}\n```", "not-found")]
+    [InlineData("```json\n{\"target\":\"Kitchen counter\"}\n``` extra words", "unavailable")]
+    [InlineData("Use this\n```json\n{\"target\":\"Kitchen counter\"}\n```", "unavailable")]
+    [InlineData("```json\n{\"target\":\"Kitchen counter\"}\n```\n```json\n{}\n```", "unavailable")]
+    public async Task FencedNameSuggestionStillRequiresConfirmation(string Reply, string Expected)
+    {
+        var (_, Fake, Cache) = Create();
+        var Resolver = new HomeAssistantEntityResolver();
+        var Coordinator = new RequestCoordinator(new IntentClassifier(), Resolver, new(Fake), Cache,
+            NullLogger<RequestCoordinator>.Instance, NameRecovery: new(new RecoveryModel(Reply), Resolver));
+        var Context = new Assister.Tools.DeviceConversationContext();
+        var Result = await Coordinator.ProcessWithHistoryAsync(new("turn on kitchen countr"), [], default, DeviceContext: Context);
+        Assert.Equal(Expected, Result.Outcome);
+        Assert.Equal(Expected == "ambiguous", Context.Pending != null);
         Assert.Empty(Fake.Calls);
     }
 

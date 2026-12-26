@@ -35,104 +35,272 @@ public sealed class SatelliteManager
     public sealed class AnnouncementBroadcast
     {
         internal readonly object Gate = new();
+        internal Guid Occurrence = Guid.NewGuid();
         internal bool Acknowledged;
     }
     private readonly DiagnosticSanitizer Sanitizer;
     private readonly ToneCatalog? Tones;
     private readonly TimeProvider Clock;
-    public SatelliteManager(IConfiguration? Configuration = null, ToneCatalog? Tones = null, TimeProvider? Clock = null)
+    private readonly AlertLedger? Ledger;
+    public SatelliteManager(IConfiguration? Configuration = null, ToneCatalog? Tones = null, TimeProvider? Clock = null, AlertLedger? Ledger = null)
     {
         Sanitizer = new(Configuration);
         this.Tones = Tones;
         this.Clock = Clock ?? TimeProvider.System;
+        this.Ledger = Ledger;
     }
     private readonly ConcurrentDictionary<string, ISatelliteConnection> Connections = new();
     private readonly ConcurrentDictionary<string, Guid> Sessions = new();
-    private sealed class RepeatingAnnouncement(string Text, AnnouncementImportance Importance, Guid? NotificationId = null, AnnouncementBroadcast? Broadcast = null)
+    private sealed class RepeatingAnnouncement(string Satellite, string Text, AlertTarget? Target, AnnouncementImportance Importance, Guid? NotificationId = null, AnnouncementBroadcast? Broadcast = null)
     {
+        public string Id { get; } = Satellite;
+        public AlertTarget? Target { get; } = Target;
+        public Guid Playback;
         public string Text { get; } = Text;
         public AnnouncementImportance Importance { get; } = Importance;
         public Guid? NotificationId { get; } = NotificationId;
         public AnnouncementBroadcast? Broadcast { get; } = Broadcast;
-        public long NextTicks = DateTimeOffset.MaxValue.UtcTicks;
+        public Guid Occurrence = Broadcast?.Occurrence ?? Guid.NewGuid();
+        public bool Persisted;
+        public AlertLedger.Payload Snapshot => new(Text, Target, Importance, NotificationId, Broadcast != null);
+        public long NextTicks = long.MaxValue;
         public long ListenUntilTicks;
     }
-    private readonly ConcurrentDictionary<string, RepeatingAnnouncement> Announcements = new();
-    public string[] PendingAnnouncementIds => Announcements.Keys.ToArray();
-    private readonly ConcurrentDictionary<string, Guid> AnnouncementSessions = new();
-    private readonly ConcurrentDictionary<Guid, Guid> NotificationSessions = new();
-    public async Task StopNotificationAsync(string Id, Guid NotificationId, CancellationToken Token)
+    // Each occurrence owns its cadence. Only physical playback is exclusive per satellite.
+    private readonly List<RepeatingAnnouncement> Announcements = [];
+    // Populated before hosted services start. Only ReminderScheduler mutates this index afterwards.
+    internal Dictionary<(string Reminder, long Due), AnnouncementBroadcast> ReminderBroadcasts { get; } = new();
+
+    public void RestoreAlerts()
     {
-        if (Announcements.TryGetValue(Id, out var Item) && Item.NotificationId == NotificationId)
-            ((ICollection<KeyValuePair<string, RepeatingAnnouncement>>)Announcements).Remove(new(Id, Item));
-        // A cancelled group notice must never stop an unrelated response, alarm or microphone session.
-        if (AnnouncementSessions.TryGetValue(Id, out var Session) && Sessions.GetValueOrDefault(Id) == Session
-            && NotificationSessions.GetValueOrDefault(Session) == NotificationId) await StopAsync(Id, Token);
-    }
-    public bool IsAcknowledgementListening(string Id) => Announcements.TryGetValue(Id, out var Item) && Interlocked.Read(ref Item.ListenUntilTicks) > Clock.GetUtcNow().UtcTicks;
-    public async Task CancelBroadcastAsync(AnnouncementBroadcast Broadcast, CancellationToken Token)
-    {
-        var Recipients = new List<string>();
-        lock (Broadcast.Gate)
+        if (Ledger == null) return;
+        var Broadcasts = new Dictionary<Guid, AnnouncementBroadcast>();
+        lock (Announcements)
         {
-            Broadcast.Acknowledged = true;
-            foreach (var Pair in Announcements)
-                if (ReferenceEquals(Pair.Value.Broadcast, Broadcast)
-                    && ((ICollection<KeyValuePair<string, RepeatingAnnouncement>>)Announcements).Remove(Pair))
-                    Recipients.Add(Pair.Key);
-        }
-        foreach (var Id in Recipients)
-        {
-            Record(Id, "Broadcast occurrence superseded or cancelled");
-            if (AnnouncementSessions.TryGetValue(Id, out var Session) && Sessions.GetValueOrDefault(Id) == Session)
-                await StopAsync(Id, Token);
-            else if (TryGet(Id, out var Peer) && Peer is IAcknowledgementListener Listener)
-                await Listener.StopAcknowledgementListeningAsync(Token);
-        }
-    }
-    // Snapshot pending occurrences only; schedules and future announcements are untouched.
-    public async Task<int> AcknowledgePendingAsync(CancellationToken Token)
-    {
-        var Count = 0;
-        foreach (var Id in PendingAnnouncementIds)
-            if (await AcknowledgeAsync(Id, "acknowledge", Token)) Count++;
-        return Count;
-    }
-    public async Task<bool> AcknowledgeAsync(string Id, string Text, CancellationToken Token)
-    {
-        if (!AnnouncementLevels.IsAcknowledgement(Text) || !Announcements.TryRemove(Id, out var Acknowledged)) return false;
-        var Recipients = new List<string>();
-        if (Acknowledged.Broadcast is { } Broadcast)
-        {
-            lock (Broadcast.Gate)
+            foreach (var (Occurrence, Id, Alert, Next) in Ledger.Load())
             {
-                Broadcast.Acknowledged = true;
-                foreach (var Pair in Announcements)
-                    if (ReferenceEquals(Pair.Value.Broadcast, Broadcast)
-                        && ((ICollection<KeyValuePair<string, RepeatingAnnouncement>>)Announcements).Remove(Pair))
-                        Recipients.Add(Pair.Key);
+                AnnouncementBroadcast? Broadcast = null;
+                if (Alert.Broadcast)
+                {
+                    if (!Broadcasts.TryGetValue(Occurrence, out Broadcast))
+                        Broadcasts[Occurrence] = Broadcast = new() { Occurrence = Occurrence };
+                    if (Alert.Target is { ScheduleId: { } Source, DueAt: { } Due })
+                        ReminderBroadcasts[(Source, Due)] = Broadcast;
+                }
+                Announcements.Add(new(Id, Alert.Text, Alert.Target, Alert.Importance, Alert.Notification, Broadcast)
+                    { Occurrence = Occurrence, NextTicks = Next, Persisted = true });
             }
         }
-        Record(Id, "Announcement acknowledged");
-        // Stop announcement playback, but never cancel the voice session carrying the acknowledgement.
-        if (AnnouncementSessions.TryGetValue(Id, out var Session) && Sessions.GetValueOrDefault(Id) == Session) await StopAsync(Id, Token);
-        foreach (var Recipient in Recipients)
+    }
+
+    private bool Persist(RepeatingAnnouncement Item, long? Next, bool Snooze = false)
+    {
+        if (Ledger?.Write(Item.Occurrence, Item.Id, Item.Snapshot, Next, !Item.Persisted, Snooze) == false)
         {
-            Record(Recipient, "Broadcast announcement acknowledged", Id);
-            if (AnnouncementSessions.TryGetValue(Recipient, out var Playback) && Sessions.GetValueOrDefault(Recipient) == Playback)
-                await StopAsync(Recipient, Token);
-            else if (TryGet(Recipient, out var Peer) && Peer is IAcknowledgementListener Listener)
+            Announcements.Remove(Item);
+            return false;
+        }
+        Item.Persisted = Next.HasValue;
+        return true;
+    }
+
+    internal string[] RingingReminderIds()
+    {
+        lock (Announcements)
+            return Announcements.Where(Item => Item.Broadcast == null && Item.Target is { Kind: "reminder", ScheduleId: not null })
+                .Select(Item => Item.Target!.ScheduleId!).Distinct().ToArray();
+    }
+
+    internal async Task ClearReminderAsync(string ScheduleId, CancellationToken Token, long? ExceptDue = null)
+    {
+        RepeatingAnnouncement[] Previous;
+        lock (Announcements)
+            Previous = Announcements.Where(Item => Item.Broadcast == null && Item.Target is { Kind: "reminder" } Target &&
+                Target.ScheduleId == ScheduleId && Target.DueAt != ExceptDue).ToArray();
+        foreach (var Item in Previous) await AcknowledgeOccurrenceAsync(Item, Token);
+    }
+    private readonly ConcurrentDictionary<Guid, Guid> NotificationSessions = new();
+    public string[] PendingAnnouncementIds
+    {
+        get { lock (Announcements) return Announcements.Select(Item => Item.Id).Distinct().ToArray(); }
+    }
+
+    public async Task StopNotificationAsync(string Id, Guid NotificationId, CancellationToken Token)
+    {
+        Guid? Window = null;
+        lock (Announcements)
+        {
+            foreach (var Item in Announcements.Where(Item => Item.Id == Id && Item.NotificationId == NotificationId).ToArray())
+            {
+                Persist(Item, null);
+                if (Item.Playback != Guid.Empty && Item.ListenUntilTicks > 0) Window = Item.Playback;
+                Announcements.Remove(Item);
+            }
+        }
+        if (Window.HasValue && TryGet(Id, out var Connection) && Connection is OfficeOutput Office)
+            await Office.SetWindowAsync(Window.Value, false, Token);
+        var Session = Sessions.GetValueOrDefault(Id);
+        if (NotificationSessions.TryGetValue(Session, out var Playing) && Playing == NotificationId)
+            await StopPlaybackAsync(Id, Token, Session);
+    }
+
+    public bool IsAcknowledgementListening(string Id) => ListeningWindow(Id) != Guid.Empty;
+
+    internal Guid ListeningWindow(string Id)
+    {
+        lock (Announcements)
+        {
+            var Latest = Announcements.LastOrDefault(Item => Item.Id == Id);
+            return Latest != null && Latest.ListenUntilTicks > Clock.GetUtcNow().UtcTicks ? Latest.Playback : Guid.Empty;
+        }
+    }
+
+    private bool ShouldListen(RepeatingAnnouncement Item)
+    {
+        lock (Announcements) return Announcements.Contains(Item) && Item.ListenUntilTicks > Clock.GetUtcNow().UtcTicks;
+    }
+
+    public Task CancelBroadcastAsync(AnnouncementBroadcast Broadcast, CancellationToken Token)
+        => EndBroadcastAsync(Broadcast, null, Token);
+
+    private async Task<bool> EndBroadcastAsync(AnnouncementBroadcast Broadcast, string? Source, CancellationToken Token,
+        RepeatingAnnouncement? Expected = null, Guid? Window = null)
+    {
+        RepeatingAnnouncement[] Recipients;
+        lock (Broadcast.Gate)
+        {
+            lock (Announcements)
+            {
+                if (Expected != null && (!Announcements.Contains(Expected) || !ValidWindow(Expected.Id, Window))) return false;
+                Recipients = Announcements.Where(Item => Item.Broadcast == Broadcast).ToArray();
+                if (Recipients.Length > 0) Persist(Recipients[0], null);
+                ConsumeWindow(Window);
+                Broadcast.Acknowledged = true;
+                Announcements.RemoveAll(Item => Item.Broadcast == Broadcast);
+            }
+        }
+        foreach (var Item in Recipients)
+        {
+            Record(Item.Id, Source == null ? "Broadcast occurrence superseded or cancelled" : "Broadcast announcement acknowledged", Source);
+            if (Item.Playback != Guid.Empty && Sessions.GetValueOrDefault(Item.Id) == Item.Playback)
+                await StopPlaybackAsync(Item.Id, Token, Item.Playback);
+            else if (TryGet(Item.Id, out var Output) && Output is OfficeOutput Office)
+                await Office.SetWindowAsync(Item == Expected ? Window ?? Item.Playback : Item.Playback, false, Token);
+            else if (!IsBusy(Item.Id) && !IsAcknowledgementListening(Item.Id) &&
+                TryGet(Item.Id, out var Peer) && Peer is IAcknowledgementListener Listener)
                 await Listener.StopAcknowledgementListeningAsync(Token);
         }
         return true;
     }
+
+    public async Task<int> AcknowledgePendingAsync(CancellationToken Token)
+    {
+        RepeatingAnnouncement[] Snapshot;
+        lock (Announcements) Snapshot = Announcements.ToArray();
+        var Count = 0;
+        foreach (var Item in Snapshot)
+            if (await AcknowledgeOccurrenceAsync(Item, Token)) Count++;
+        return Count;
+    }
+
+    internal Task<bool> HandleAlertWindowAsync(string Id, string Text, CancellationToken Token, Guid? Window = null)
+        => SnoozeCommand.TryParse(Text, out var Duration, out var Target)
+            ? SnoozeAsync(Id, Duration, Token, Target, Window)
+            : AcknowledgeAsync(Id, Text, Token, Window);
+
+    private bool ValidWindow(string Id, Guid? Window) => Window == null ||
+        Window != Guid.Empty && ListeningWindow(Id) == Window;
+
+    // A named dismissal can refer to an older alert. Still close the window
+    // that supplied the transcript so a queued second "stop" cannot clear another.
+    private void ConsumeWindow(Guid? Window)
+    {
+        if (Window != null && Announcements.Find(Item => Item.Playback == Window) is { } Heard)
+            Heard.ListenUntilTicks = 0;
+    }
+
+    private RepeatingAnnouncement? SelectAlert(string Id, AlertDismissal Command)
+    {
+        if (Command.Name == null && Command.Kind == null) return Announcements.LastOrDefault(Alert => Alert.Id == Id);
+        var Matches = Announcements.Where(Alert => Alert.Id == Id && Command.Matches(Alert.Target)).Take(2).ToArray();
+        return Matches.Length == 1 ? Matches[0] : null;
+    }
+
+    public async Task<bool> SnoozeAsync(string Id, TimeSpan Duration, CancellationToken Token,
+        AlertTarget? Target = null, Guid? Window = null)
+    {
+        if (Duration < TimeSpan.FromSeconds(1) || Duration > TimeSpan.FromDays(1)) return false;
+        RepeatingAnnouncement? Item;
+        lock (Announcements)
+        {
+            if (!ValidWindow(Id, Window)) return false;
+            Item = SelectAlert(Id, new(Target?.Kind, string.IsNullOrEmpty(Target?.Name) ? null : AlertDismissal.Normalize(Target.Name)));
+            if (Item == null) return false;
+            var Next = Clock.GetUtcNow().Add(Duration).UtcTicks;
+            if (!Persist(Item, Next, Snooze: true)) return false;
+            ConsumeWindow(Window);
+            Item.NextTicks = Next;
+            Item.ListenUntilTicks = 0;
+        }
+        Record(Id, "Announcement snoozed");
+        await CloseWindowAsync(Item, Window, Token);
+        return true;
+    }
+
+    public Task<bool> AcknowledgeAsync(string Id, string Text, CancellationToken Token, Guid? Window = null)
+    {
+        var Command = AlertDismissal.Parse(Text);
+        if (Command == null) return Task.FromResult(false);
+        RepeatingAnnouncement? Item;
+        lock (Announcements) Item = SelectAlert(Id, Command);
+        return Item == null ? Task.FromResult(false) : AcknowledgeOccurrenceAsync(Item, Token, Window);
+    }
+
+    private async Task<bool> AcknowledgeOccurrenceAsync(RepeatingAnnouncement Item, CancellationToken Token, Guid? Window = null)
+    {
+        if (Item.Broadcast is { } Broadcast) return await EndBroadcastAsync(Broadcast, Item.Id, Token, Item, Window);
+        lock (Announcements)
+        {
+            if (!Announcements.Contains(Item) || !ValidWindow(Item.Id, Window)) return false;
+            Persist(Item, null);
+            ConsumeWindow(Window);
+            Announcements.Remove(Item);
+        }
+        Record(Item.Id, "Announcement acknowledged");
+        await CloseWindowAsync(Item, Window, Token);
+        return true;
+    }
+
+    private async Task CloseWindowAsync(RepeatingAnnouncement Item, Guid? Window, CancellationToken Token)
+    {
+        if (TryGet(Item.Id, out var Connection) && Connection is OfficeOutput Office)
+            await Office.SetWindowAsync(Window ?? Item.Playback, false, Token);
+        if (Item.Playback != Guid.Empty && Sessions.GetValueOrDefault(Item.Id) == Item.Playback)
+            await StopPlaybackAsync(Item.Id, Token, Item.Playback);
+    }
+
     public async Task RepeatAnnouncementAsync(string Id, ITextToSpeechProvider Tts, CancellationToken Token)
     {
-        if (!Announcements.TryGetValue(Id, out var Item) || IsBusy(Id)) return;
-        var Next = Interlocked.Read(ref Item.NextTicks);
-        if (Next > Clock.GetUtcNow().UtcTicks || Interlocked.CompareExchange(ref Item.NextTicks, Clock.GetUtcNow().AddSeconds(10).UtcTicks, Next) != Next) return;
-        if (!await AnnounceAsync(Id, Item.Text, Tts, Token, Importance: Item.Importance, Repeat: true, NotificationId: Item.NotificationId, Broadcast: Item.Broadcast))
-            Interlocked.Exchange(ref Item.NextTicks, Clock.GetUtcNow().AddMilliseconds(250).UtcTicks);
+        if (IsBusy(Id) || !Connections.ContainsKey(Id)) return;
+        RepeatingAnnouncement? Item;
+        lock (Announcements)
+        {
+            var Now = Clock.GetUtcNow();
+            Item = Announcements.Where(Alert => Alert.Id == Id && Alert.NextTicks <= Now.UtcTicks)
+                .OrderBy(Alert => Alert.NextTicks).ThenByDescending(Alert => Alert.Importance).FirstOrDefault();
+            if (Item == null) return;
+            Item.NextTicks = long.MaxValue;
+        }
+        try
+        {
+            if (!await PlayAnnouncementAsync(Id, Item.Text, Tts, Token, false, Item.Importance, Item, Item.NotificationId, Item.Broadcast))
+                lock (Announcements) if (Item.NextTicks == long.MaxValue) Item.NextTicks = Clock.GetUtcNow().AddMilliseconds(250).UtcTicks;
+        }
+        catch
+        {
+            lock (Announcements) if (Item.NextTicks == long.MaxValue) Item.NextTicks = Clock.GetUtcNow().AddSeconds(10).UtcTicks;
+            throw;
+        }
     }
     private sealed class SessionCancellation(CancellationTokenSource Source)
     {
@@ -171,11 +339,33 @@ public sealed class SatelliteManager
     }
     public async Task<bool> StopAsync(string Id, CancellationToken Token)
     {
-        if (Announcements.TryRemove(Id, out var Pending) && Pending.Broadcast is { } Broadcast)
+        RepeatingAnnouncement? Pending;
+        lock (Announcements)
+        {
+            Pending = Announcements.LastOrDefault(Item => Item.Id == Id);
+            if (Pending is { Broadcast: null })
+            {
+                Persist(Pending, null);
+                Announcements.Remove(Pending);
+            }
+        }
+        if (Pending is { Broadcast: null } && TryGet(Id, out var Output) && Output is OfficeOutput Office)
+            await Office.SetWindowAsync(Pending.Playback, false, Token);
+        if (Pending?.Broadcast is { } Broadcast)
+        {
+            var Playing = Pending.Playback != Guid.Empty && Sessions.GetValueOrDefault(Id) == Pending.Playback;
             await CancelBroadcastAsync(Broadcast, Token);
+            if (Playing) return true;
+        }
+        return await StopPlaybackAsync(Id, Token);
+    }
+
+    private async Task<bool> StopPlaybackAsync(string Id, CancellationToken Token, Guid? Expected = null)
+    {
         if (!TryGet(Id, out var Connection)) { return false; }
         if (Connection is IAcknowledgementListener Listener) await Listener.StopAcknowledgementListeningAsync(Token);
         var Session = Sessions.GetValueOrDefault(Id);
+        if (Expected.HasValue && Expected != Session) return false;
         Cancellations.TryGetValue(Session, out var Cancellation);
         if (Cancellation is not null) { Cancellation.StopRequested = true; }
         Record(Id, "Stop requested", SessionId: Session == Guid.Empty ? null : Session);
@@ -186,7 +376,8 @@ public sealed class SatelliteManager
         }
         return true;
     }
-    public bool IsBusy(string Satellite) => Sessions.ContainsKey(Satellite);
+    public bool IsBusy(string Satellite) => Sessions.ContainsKey(Satellite)
+        || Connections.GetValueOrDefault(Satellite) is OfficeOutput { Busy: true };
     public bool IsStopRequested(Guid Session) => Cancellations.TryGetValue(Session, out var Cancellation) && Cancellation.StopRequested;
     public void EndSession(string Satellite, Guid Session)
     {
@@ -215,38 +406,46 @@ public sealed class SatelliteManager
         Update(Id, State => State with { CurrentVoiceSessionId = Session, Activity = Stage, ConversationId = Conversation ?? State.ConversationId });
         Record(Id, Stage.ToString(), SessionId: Session);
     }
-    public async Task<bool> AnnounceAsync(string Id, string Text, ITextToSpeechProvider Tts, CancellationToken Token, bool RequireVolume = false,
-        AnnouncementImportance Importance = AnnouncementImportance.Notify, bool Repeat = false, Guid? NotificationId = null, AnnouncementBroadcast? Broadcast = null)
+    public Task<bool> AnnounceAsync(string Id, string Text, ITextToSpeechProvider Tts, CancellationToken Token, bool RequireVolume = false,
+        AnnouncementImportance Importance = AnnouncementImportance.Notify, Guid? NotificationId = null, AnnouncementBroadcast? Broadcast = null,
+        AlertTarget? Target = null)
+        => PlayAnnouncementAsync(Id, Text, Tts, Token, RequireVolume, Importance, null, NotificationId, Broadcast, Target);
+
+    private async Task<bool> PlayAnnouncementAsync(string Id, string Text, ITextToSpeechProvider Tts, CancellationToken Token,
+        bool RequireVolume, AnnouncementImportance Importance, RepeatingAnnouncement? Repeat, Guid? NotificationId, AnnouncementBroadcast? Broadcast, AlertTarget? Target = null)
     {
         if (Broadcast is not null) lock (Broadcast.Gate) { if (Broadcast.Acknowledged) return true; }
         if (!Enum.IsDefined(Importance)) throw new ArgumentOutOfRangeException(nameof(Importance));
         if (!State(Id).Capabilities.AnnouncementPlayback || !TryGet(Id, out var Connection)) { return false; }
-        if (RequireVolume && (!State(Id).Capabilities.VolumeControl || State(Id).CurrentVolume is null)) { return false; }
+        if (Connection is OfficeOutput { Busy: true }) return false;
+        // Office uses its configured speech gain for every alert, without changing device volume.
+        if (RequireVolume && Connection is not OfficeOutput && (!State(Id).Capabilities.VolumeControl || State(Id).CurrentVolume is null)) { return false; }
         // A repeat may become due while the controller is closing the last mic turn.
         // Confirm the listening window has released the device before sending playback.
         if (Connection is IAcknowledgementListener ActiveListener) await ActiveListener.StopAcknowledgementListeningAsync(Token);
         var Session = Guid.NewGuid();
         using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
         if (!BeginSession(Id, Session, Timeout)) { return false; }
-        AnnouncementSessions[Id] = Session;
         if (NotificationId is { } NoticeId) NotificationSessions[Session] = NoticeId;
         RepeatingAnnouncement? Pending = null;
         if (Importance is AnnouncementImportance.Acknowledge or AnnouncementImportance.Alarm)
         {
-            if (Repeat) Announcements.TryGetValue(Id, out Pending);
-            else
+            lock (Broadcast?.Gate ?? Announcements)
+            lock (Announcements)
             {
-                Pending = new(Text, Importance, NotificationId, Broadcast);
-                if (Broadcast is null)
+                if (Broadcast?.Acknowledged == true || Repeat != null &&
+                    (Repeat.NextTicks != long.MaxValue || !Announcements.Remove(Repeat)))
                 {
-                    if (!Announcements.TryAdd(Id, Pending)) Pending = null;
+                    NotificationSessions.TryRemove(Session, out _);
+                    EndSession(Id, Session);
+                    return true;
                 }
-                else lock (Broadcast.Gate)
-                {
-                    if (Broadcast.Acknowledged || !Announcements.TryAdd(Id, Pending)) Pending = null;
-                }
+                Pending = Repeat ?? new(Id, Text, Target, Importance, NotificationId, Broadcast);
+                Pending.Playback = Session;
+                foreach (var Other in Announcements.Where(Item => Item.Id == Id)) Other.ListenUntilTicks = 0;
+                // Local dismissal follows the most recently heard occurrence, including repeats.
+                Announcements.Add(Pending);
             }
-            if (Pending is null) { NotificationSessions.TryRemove(Session, out _); AnnouncementSessions.TryRemove(Id, out _); EndSession(Id, Session); return false; }
         }
         var PreviousVolume = State(Id).Capabilities.VolumeControl ? State(Id).CurrentVolume : null;
         try
@@ -256,10 +455,23 @@ public sealed class SatelliteManager
                 await Connection!.SendEventAsync(new("set-volume", "0.9"), Timeout.Token);
             await Connection!.SendEventAsync(new("announcement", Text, Session), Timeout.Token);
             await Connection.SendAudioAsync(AnnouncementAudio(Text, Tts, Importance, Timeout.Token), Timeout.Token);
-            if (Pending is not null && Announcements.TryGetValue(Id, out var Current) && ReferenceEquals(Pending, Current))
+            if (Pending is not null)
             {
-                Interlocked.Exchange(ref Pending.NextTicks, Clock.GetUtcNow().Add(Importance == AnnouncementImportance.Alarm ? AnnouncementLevels.AlarmRepeatInterval : AnnouncementLevels.AcknowledgeRepeatInterval).UtcTicks);
-                Interlocked.Exchange(ref Pending.ListenUntilTicks, Clock.GetUtcNow().AddSeconds(10).UtcTicks);
+                var Now = Clock.GetUtcNow();
+                lock (Announcements)
+                {
+                    // An acknowledgement or snooze may race the physical playback receipt.
+                    if (Announcements.Contains(Pending) && Pending.NextTicks == long.MaxValue)
+                    {
+                        var Next = Now.Add(Importance == AnnouncementImportance.Alarm
+                            ? AnnouncementLevels.AlarmRepeatInterval : AnnouncementLevels.AcknowledgeRepeatInterval).UtcTicks;
+                        if (Persist(Pending, Next))
+                        {
+                            Pending.NextTicks = Next;
+                            Pending.ListenUntilTicks = Now.AddSeconds(10).UtcTicks;
+                        }
+                    }
+                }
             }
             Record(Id, "Announcement completed", SessionId: Session);
             return true;
@@ -273,13 +485,9 @@ public sealed class SatelliteManager
         }
         catch (Exception)
         {
-            if (Pending is not null)
-            {
-                // The originating timer/reminder still owns an undelivered notification.
-                // Only retain repeat state after the first successful delivery.
-                if (!Repeat) ((ICollection<KeyValuePair<string, RepeatingAnnouncement>>)Announcements).Remove(new(Id, Pending));
-                else Interlocked.Exchange(ref Pending.NextTicks, Clock.GetUtcNow().AddSeconds(10).UtcTicks);
-            }
+            // The scheduler still owns a failed first delivery. Preserve independent repeats.
+            if (Pending != null && Repeat == null)
+                lock (Announcements) if (!Pending.Persisted) Announcements.Remove(Pending);
             Record(Id, "Announcement failed", SessionId: Session);
             throw;
         }
@@ -296,9 +504,14 @@ public sealed class SatelliteManager
             finally
             {
                 NotificationSessions.TryRemove(Session, out _);
-                AnnouncementSessions.TryRemove(Id, out _);
-                EndSession(Id, Session);
-                if (Pending is not null && IsAcknowledgementListening(Id))
+                try
+                {
+                    if (Connection is OfficeOutput { SupportsAcknowledgementListening: true } Office &&
+                        Pending != null && ShouldListen(Pending))
+                        await Office.SetWindowAsync(Session, true, Token);
+                }
+                finally { EndSession(Id, Session); }
+                if (Pending is not null && ShouldListen(Pending) && Connection is not OfficeOutput { SupportsAcknowledgementListening: true })
                 {
                     if (Connection is IAcknowledgementListener { SupportsAcknowledgementListening: true } Listener)
                         await Listener.ListenForAcknowledgementAsync(TimeSpan.FromTicks(Math.Max(0, Interlocked.Read(ref Pending.ListenUntilTicks) - Clock.GetUtcNow().UtcTicks)), Token);

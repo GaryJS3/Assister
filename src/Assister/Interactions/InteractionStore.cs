@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Assister.Contracts;
 using Microsoft.Data.Sqlite;
+using System.Threading.Channels;
 
 namespace Assister.Interactions;
 
@@ -9,6 +10,15 @@ namespace Assister.Interactions;
 public sealed class InteractionStore : IDisposable
 {
     private readonly object Gate = new();
+    // SQLite is authoritative. Coalesce notifications while the runner is busy.
+    private readonly Channel<bool> Work = Channel.CreateBounded<bool>(1);
+    internal async Task WaitForWorkAsync(TimeSpan Interval, CancellationToken Token)
+    {
+        using var Deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        Deadline.CancelAfter(Interval);
+        try { await Work.Reader.ReadAsync(Deadline.Token); }
+        catch (OperationCanceledException) when (!Token.IsCancellationRequested) { }
+    }
     private readonly SqliteConnection Database;
     private readonly Assister.Diagnostics.DiagnosticSanitizer Sanitizer;
     private readonly TimeProvider Clock;
@@ -203,6 +213,7 @@ public sealed class InteractionStore : IDisposable
             Title.Transaction = Transaction;
             Title.ExecuteNonQuery();
             Transaction.Commit();
+            Work.Writer.TryWrite(true);
             return Get(Id)!;
         }
     }

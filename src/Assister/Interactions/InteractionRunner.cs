@@ -56,7 +56,14 @@ public sealed class InteractionRunner(InteractionStore Store, ClientSignals Sign
                     if (!Active.TryAdd(Id, Source)) { Source.Dispose(); continue; }
                     Tasks.Add(Item.ConversationId, RunAsync(Id, Source));
                 }
-                await Task.Delay(50, StoppingToken);
+                // Wake immediately on a committed submission or when a conversation
+                // slot becomes available. The deadline reconciles missed signals.
+                using var Wait = CancellationTokenSource.CreateLinkedTokenSource(StoppingToken);
+                var Submitted = Store.WaitForWorkAsync(TimeSpan.FromSeconds(5), Wait.Token);
+                if (Tasks.Count > 0 && await Task.WhenAny(Tasks.Values.Append(Submitted)) != Submitted)
+                    Wait.Cancel();
+                try { await Submitted; }
+                catch (OperationCanceledException) when (!StoppingToken.IsCancellationRequested) { }
             }
         }
         catch (OperationCanceledException) when (StoppingToken.IsCancellationRequested) { }

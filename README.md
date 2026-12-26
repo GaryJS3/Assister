@@ -13,17 +13,17 @@ Local voice orchestration in C# and .NET 10. Deterministic intents precede LLM r
 
 Voice development follows the [RealTime architecture plan](docs/realtime-pipeline.md) and [progress log](docs/realtime-progress.md). TurnBased remains the default for managed transports. The [Office RealTime assistant](docs/office-assistant.md) has a dedicated, explicitly enabled device host and can perform real actions.
 
-For historical deployment checkpoints, see [progress.md](progress.md) and the
-[S1 live deployment results](docs/voice-s1-deployment.md). The November 13 review did not inspect the running revision.
-The current checkout has 726 passing .NET tests (645 unit/component, 81 integration), plus 20 browser-script tests;
-these local results do not establish the deployed revision. The [runtime review](docs/runtime-review-2026-11-13.md)
-records cache, queue, Wyoming and database improvements and measurements. The [follow-up implementation](docs/runtime-followups-2026-11-13.md) covers conversation/playback locking, observer recovery, Calendar isolation, and module extension points.
-Daily/weekly reminders support native voice/text
-creation, dashboard CRUD, and gated AI create/get/edit/cancel tools. Live model operations
-and persisted state were verified; physical reminder announcements remain unverified.
-See [reminder reference](docs/reminders.md) for behavior, API/tool contracts, source pointers,
-limitations, and deployment evidence. Environment/data were preserved; only Assister was
-updated. See [progress.md](progress.md) for historical verification.
+The [December 25 review](docs/reliability-2026-12-25.md) covers local Release validation,
+performance measurements and the remaining physical checks. See [progress.md](progress.md)
+for earlier deployments and [roadmap.md](roadmap.md) for the rollout order.
+
+- [Timer and reminder commands](docs/schedule-commands.md) include adjustments, clarification,
+  numbered choices, snooze and pause/resume. See [reminders](docs/reminders.md) for dashboard and
+  tool behavior and [announcement delivery](docs/announcement-importance.md) for restart recovery.
+- Ask “What's my day looking like?” for a [daily briefing](docs/household-briefings.md).
+  Scheduled briefings and additional dedicated rooms require explicit configuration.
+- [Office voice](docs/office-assistant.md) supports playback receipts for long answers,
+  progressive speech and interruption. Kitchen and MBedroom remain on TurnBased.
 
 Milestone 1 is implemented and deployed: ASP.NET Core, EF Core SQLite startup migrations, structured console logs, health/status endpoints, Docker packaging, and persistence/API tests.
 

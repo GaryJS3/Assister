@@ -303,6 +303,7 @@ public sealed class RunStore : IDisposable
     internal readonly DiagnosticSanitizer Sanitizer;
     private readonly Dictionary<Guid, RunTracing.RunScope> Active = [];
     private readonly Dictionary<Guid, DiagnosticRun> Completed = [];
+    private readonly Dictionary<Guid, DiagnosticRun> Summaries = [];
     private readonly SqliteConnection? Database;
     private readonly int MaximumRuns;
     private readonly int RetentionDays;
@@ -322,6 +323,20 @@ public sealed class RunStore : IDisposable
         Command.CommandText = "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS DiagnosticRuns (RunId TEXT PRIMARY KEY, StartedAt INTEGER NOT NULL, Summary TEXT NOT NULL, Payload TEXT NOT NULL);";
         Command.ExecuteNonQuery();
         Prune();
+        // This store is the only writer. Rehydrate the bounded index once,
+        // before serving requests, instead of querying SQLite on every poll.
+        Command.CommandText = "SELECT Summary FROM DiagnosticRuns ORDER BY StartedAt DESC, rowid DESC LIMIT $max";
+        Command.Parameters.AddWithValue("$max", MaximumRuns);
+        using var Reader = Command.ExecuteReader();
+        while (Reader.Read())
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<DiagnosticRun>(Reader.GetString(0), Json) is { } Run)
+                    Summaries[Run.RunId] = Run with { Steps = [] };
+            }
+            catch (JsonException) { Logger?.LogWarning("Skipping a malformed diagnostic summary."); }
+        }
     }
     internal void Register(RunTracing.RunScope Scope) { lock (Gate) { if (Active.Count < 64) { Active[Scope.Run.RunId] = Scope; } } }
     internal void Finish(RunTracing.RunScope Scope)
@@ -346,6 +361,10 @@ public sealed class RunStore : IDisposable
     }
     private void Save(DiagnosticRun Run)
     {
+        var Summary = Run with { Steps = [] };
+        Summaries[Run.RunId] = Summary;
+        if (Summaries.Count > (Database is null ? Math.Min(MaximumRuns, 100) : MaximumRuns))
+            Summaries.Remove(Summaries.Values.MinBy(Item => Item.StartedAt)!.RunId);
         Completed[Run.RunId] = Run;
         while (Completed.Count > Math.Min(MaximumRuns, 100)) { Completed.Remove(Completed.Keys.First()); }
         if (Database is null) { return; }
@@ -355,7 +374,7 @@ public sealed class RunStore : IDisposable
             Command.CommandText = "INSERT OR REPLACE INTO DiagnosticRuns VALUES($id,$time,$summary,$payload)";
             Command.Parameters.AddWithValue("$id", Run.RunId.ToString());
             Command.Parameters.AddWithValue("$time", Run.StartedAt.ToUnixTimeSeconds());
-            Command.Parameters.AddWithValue("$summary", JsonSerializer.Serialize(Run with { Steps = [] }, Json));
+            Command.Parameters.AddWithValue("$summary", JsonSerializer.Serialize(Summary, Json));
             Command.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(Run, Json));
             Command.ExecuteNonQuery(); Prune();
         }
@@ -371,21 +390,13 @@ public sealed class RunStore : IDisposable
     }
     public IReadOnlyList<DiagnosticRun> Snapshot()
     {
+        DiagnosticRun[] Runs;
         lock (Gate)
         {
-            var Runs = Completed.Values.Where(Run => Run.StartedAt >= DateTimeOffset.UtcNow.AddDays(-RetentionDays)).Select(Run => Run with { Steps = Array.Empty<DiagnosticStep>() }).ToDictionary(Run => Run.RunId);
-            if (Database is not null)
-            {
-                using var Command = Database.CreateCommand();
-                Command.CommandText = "SELECT Summary FROM DiagnosticRuns WHERE StartedAt >= $cutoff ORDER BY StartedAt DESC LIMIT $max";
-                Command.Parameters.AddWithValue("$cutoff", DateTimeOffset.UtcNow.AddDays(-RetentionDays).ToUnixTimeSeconds());
-                Command.Parameters.AddWithValue("$max", MaximumRuns);
-                using var Reader = Command.ExecuteReader();
-                while (Reader.Read()) { var Run = JsonSerializer.Deserialize<DiagnosticRun>(Reader.GetString(0), Json)!; Runs[Run.RunId] = Run; }
-            }
-            foreach (var Scope in Active.Values) { Runs[Scope.Run.RunId] = Scope.Snapshot(false); }
-            return Runs.Values.OrderByDescending(Run => Run.StartedAt).Take(MaximumRuns).ToArray();
+            Runs = [.. Summaries.Values, .. Active.Values.Select(Scope => Scope.Snapshot(false))];
         }
+        var Cutoff = DateTimeOffset.UtcNow.AddDays(-RetentionDays);
+        return Runs.Where(Run => Run.StartedAt >= Cutoff).OrderByDescending(Run => Run.StartedAt).Take(MaximumRuns).ToArray();
     }
     public DiagnosticRun? Get(Guid Id)
     {

@@ -4,7 +4,7 @@ namespace Assister.Voice;
 
 // One detector per listening grant. The caller transfers ownership of
 // each frame. A preview owns a separate copy of the pending utterance.
-public sealed class LiveSpeechDetector(double Floor, LiveEchoReference? Reference)
+public sealed class LiveSpeechDetector(double Floor, LiveEchoReference? Reference, int EndQuietFrames = 11)
 {
     private readonly Queue<byte[]> Lead = new();
     private readonly List<byte[]> Utterance = [];
@@ -75,7 +75,7 @@ public sealed class LiveSpeechDetector(double Floor, LiveEchoReference? Referenc
             Strong = Consecutive = 0;
         }
         if (Utterance.Count > 200) throw new InvalidDataException("Incomplete utterance.");
-        if (Quiet < 11 || Transcribing) return null;
+        if (Quiet < EndQuietFrames || Transcribing) return null;
         var Complete = Voiced >= 2 ? Utterance.ToArray() : null;
         if (Complete != null) Utterance.Clear();
         Clear();

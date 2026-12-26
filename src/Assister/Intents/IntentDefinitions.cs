@@ -69,8 +69,11 @@ public static class IntentCatalog
     };
 }
 
-public sealed class IntentStore(AssisterDbContext Database, IntentActionRegistry Registry)
+public sealed class IntentStore(AssisterDbContext Database, IntentActionRegistry Registry, IntentCatalogCache? Cache = null)
 {
+    internal Task<IntentSnapshot> SnapshotAsync(CancellationToken Token) =>
+        (Cache ?? new IntentCatalogCache()).ReadAsync(this, Token);
+
     public async Task<IntentDefinition[]> DefinitionsAsync(CancellationToken Token)
     {
         var Rows = await Database.IntentDefinitions.AsNoTracking().ToArrayAsync(Token);
@@ -106,6 +109,7 @@ public sealed class IntentStore(AssisterDbContext Database, IntentActionRegistry
             Row.Version++;
         }
         await Database.SaveChangesAsync(Token);
+        Cache?.Invalidate();
     }
 
     public async Task<IntentExample[]> ExamplesAsync(CancellationToken Token) =>
@@ -146,6 +150,7 @@ public sealed class IntentStore(AssisterDbContext Database, IntentActionRegistry
             }
         }
         await Database.SaveChangesAsync(Token);
+        Cache?.Invalidate();
         // Seed once per installation; deleting all examples must not re-create them on restart.
         if (await Database.IntentExamples.AnyAsync(Token) || await Database.IntentDefinitions.AnyAsync(Row => Row.Id == "catalog-initialized", Token)) { return; }
         Database.IntentExamples.AddRange(IntentCatalog.Examples.Select(Row => new IntentExampleRow { Id = Row.Id, Payload = JsonSerializer.Serialize(Row) }));

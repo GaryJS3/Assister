@@ -1,35 +1,40 @@
 # Assister roadmap
 
-Updated: November 13, 2026. Follow the milestone order in [PROJECT.md](PROJECT.md). Use [progress.md](progress.md) for completed work.
+Updated December 25, 2026. Follow the milestone order in [PROJECT.md](PROJECT.md). Use [progress.md](progress.md) for completed work.
 
-## Current review and next implementation work
+## Next milestone — physical acceptance
 
-The [November 13 runtime review](docs/runtime-review-2026-11-13.md) records four locally verified
-improvements: incremental HA cache snapshots, independent bounded announcement delivery,
-buffered Wyoming reads, and indexed rich-client queue polling. Current checkout validation:
-645 unit/component tests, 81 integration tests, and 20 browser-script tests pass. Deployment
-and physical-device performance for these changes remain unverified.
+The [December reliability review](docs/reliability-2026-12-25.md) tracks all ten work items.
+The software is implemented locally. Start with Office before changing another room.
 
-The [follow-up implementation](docs/runtime-followups-2026-11-13.md) adds conversation/playback locking and response correlation, client read recovery, bounded independent Calendar I/O/delivery, typed announcement outcomes, and registered tool-selection policies.
-Next priorities are compiled intent caching, notification-driven interaction scheduling, diagnostic lock profiling, and further typed-module/prompt-policy migration.
+1. Back up the controller data and record the exact release and rollback pair. Check the migrated
+   controller and dedicated host together. Verify a timer, a broadcast, a snooze across restart,
+   and a named dismissal while another alert is pending.
+2. Measure a long reply and follow-up, first useful speech and interruption on Office.
+   Run the acoustic matrix in simulation. Resolve any residual speech, false cancellations,
+   missed stops, stale replies or microphone grants before enabling another device.
+3. Validate the selected household sensors and announcement destinations on demand.
+   Keep scheduled [daily briefings](docs/household-briefings.md) opt-in.
+4. Qualify Kitchen, then MBedroom, independently. Require local USB recovery, a verified backup,
+   private capture, mute and disconnect checks, and playback and interruption measurements in each
+   room. Both currently use TurnBased. Keep the previous transport available for rollback.
 
 Use the [S0–S6 voice speedup plan](docs/voice-speedup-plan.md) for streaming/endpointing status.
 Keep physical first-useful-audio timing and cancellation/coexistence acceptance separate from
 server benchmarks. Active S3 and speculative S4 work still depend on their existing quality gates.
+Continue migrating other modules to explicit outcomes and tool policies as needed. The
+[November review](docs/runtime-review-2026-11-13.md) and [follow-ups](docs/runtime-followups-2026-11-13.md)
+record the earlier performance baseline.
 
 ## Architectural rules
 
 Use C#, .NET 10 and one ASP.NET Core application with logical modules. Use native C# for Wyoming and SQLite/EF Core for persistence. Prefer deterministic intents over LLM calls. Retrieve only relevant context and expose only relevant tools. Home Assistant remains an external automation/data platform. Separate voice sessions, conversations and trace IDs.
 
-## Reminder follow-up
+## Scheduling
 
-The current implementation includes one-time/relative and daily/weekly reminders, dashboard
-CRUD, gated AI tools, all-satellite delivery tracking, and announcement acknowledgement.
-Google Calendar subscriptions, event tools, agendas, and notifications are also implemented.
-See the [reminder reference](docs/reminders.md), [Calendar reference](docs/google-calendars.md),
-and [progress](progress.md) for behavior and historical deployment evidence. Further work
-includes physical acceptance, snooze, pause/resume, and recorded-command replay. Existing
-implementation does not by itself establish deployed or hardware behavior.
+See [spoken commands](docs/schedule-commands.md) for timer adjustments, clarification, snooze
+and reminder pause/resume, [alert delivery](docs/announcement-importance.md) for recovery,
+and the [reminder](docs/reminders.md) and [Calendar](docs/google-calendars.md) references for configuration.
 
 ## Historical reliability and latency checkpoint
 

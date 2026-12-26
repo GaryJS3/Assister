@@ -1,0 +1,108 @@
+diff --git a/device/internal/client/control.go b/device/internal/client/control.go
+index 504a8cd..1efe887 100644
+--- a/device/internal/client/control.go
++++ b/device/internal/client/control.go
+@@ -774,6 +774,7 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
+ 	defer close(done)
+
+ 	player := data.player()
++	var pendingAlert uint32
+ 	tagged := c.HasFeature(duplex.Feature)
+ 	if tagged {
+ 		if !attempt.tls || player == nil || first.Epoch == "" || !c.HasFeature(FeatureConfirm) ||
+@@ -898,11 +899,33 @@ func (c *ControlClient) connect(ctx context.Context, server *discovery.ServerInf
+ 			} else {
+ 				c.SendListenEnd(msg.Session, "declined")
+ 			}
+-		case "reply_start", "reply_volume", "reply_cancel":
++		case "alert_listen":
++			var msg struct{ Session, Reply uint32 }
++			if !tagged || json.Unmarshal(raw, &msg) != nil || pendingAlert == 0 || msg.Reply != pendingAlert {
++				continue
++			}
++			pendingAlert = 0
++			if !c.probeMuted.Load() && data.ListenState() == ListenLocal && player.Finished(^uint32(0), false) && data.listenGate.Alert(msg.Session, time.Now()) {
++				c.listenCallback("confirmed", msg.Session)
++			} else {
++				c.SendListenEnd(msg.Session, "declined")
++			}
++		case "alert_start", "reply_start", "reply_volume", "reply_cancel":
+ 			var command duplex.Command
+ 			if !tagged || json.Unmarshal(raw, &command) != nil {
+ 				continue
+ 			}
++			if command.Type == "alert_start" {
++				// Output only. Never open or renew a microphone grant.
++				if c.probeMuted.Load() || data.ListenState() != ListenLocal || data.ListenOpen() || command.Prompt || command.Session != ^uint32(0) {
++					continue
++				}
++				command.Type = "reply_start"
++				if player.Control(first.Epoch, command) {
++					pendingAlert = command.Reply
++				}
++				continue
++			}
+ 			if command.Type != "reply_cancel" {
+ 				if c.probeMuted.Load() {
+ 					continue
+@@ -1492,7 +1515,7 @@ func capabilities() []string {
+ 	if MicUnavailable() == "" {
+ 		caps = append(caps, "mic")
+ 		if os.Getenv("ASSISTER_WAKE_PROBE") == "1" {
+-			caps = append(caps, FeatureWakeProbe, FeatureConfirm, duplex.Feature)
++			caps = append(caps, FeatureWakeProbe, FeatureConfirm, duplex.Feature, "assister_alert_v1", "assister_alert_listen_v1")
+ 		}
+ 	}
+ 	if board.CurrentLayout().Speaker.Voicing != nil {
+diff --git a/device/internal/listen/listen.go b/device/internal/listen/listen.go
+index 79c86f6..f494d08 100644
+--- a/device/internal/listen/listen.go
++++ b/device/internal/listen/listen.go
+@@ -92,6 +92,7 @@ type Gate struct {
+ 	limit        time.Duration
+ 	hard         time.Duration
+ 	confirmation bool
++	alertOnly    bool
+ 	freshAfter   time.Time
+ 	backlog      [][]byte // ringed frames owed to the wire, sent on the next Push
+ 	nextID       uint32
+@@ -209,6 +210,22 @@ func (g *Gate) ConfirmFor(crossAt, now time.Time, session uint32, limit time.Dur
+ 	return true
+ }
+
++// Alert opens one non-renewable window with no microphone history.
++func (g *Gate) Alert(session uint32, now time.Time) bool {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.open || session == 0 || session == ^uint32(0) {
++		return false
++	}
++	clear(g.frames)
++	g.frames = g.frames[:0]
++	g.startLocked(session, now)
++	g.confirmed, g.acked, g.alertOnly = true, true, true
++	g.limit, g.hard = 10*time.Second, 10*time.Second
++	g.freshAfter = now.Add(160 * time.Millisecond)
++	return true
++}
++
+ func (g *Gate) CanSend(session uint32, now time.Time) bool {
+ 	g.mu.Lock()
+ 	defer g.mu.Unlock()
+@@ -245,7 +262,7 @@ func (g *Gate) Idle(session uint32, now time.Time, wait time.Duration) bool {
+ func (g *Gate) Change(previous, fresh uint32, now time.Time, duration time.Duration, confirmation bool) bool {
+ 	g.mu.Lock()
+ 	defer g.mu.Unlock()
+-	if !g.confirmed || previous != g.session || fresh == previous || fresh == 0 || duration <= 0 || duration > 5*time.Minute {
++	if g.alertOnly || !g.confirmed || previous != g.session || fresh == previous || fresh == 0 || duration <= 0 || duration > 5*time.Minute {
+ 		return false
+ 	}
+ 	if confirmation {
+@@ -374,6 +391,7 @@ func (g *Gate) startLocked(session uint32, now time.Time) {
+ 	g.session = session
+ 	g.openedAt = now
+ 	g.confirmation = false
++	g.alertOnly = false
+ 	g.freshAfter = time.Time{}
+ 	g.limit = g.maxOpen
+ 	g.acked = false

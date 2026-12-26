@@ -13,6 +13,7 @@ namespace Assister.Tests;
 public sealed class LiveVoiceTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromMinutes(5);
+    private const string OfficeKey = "test-private-office-credential-xxxxxxxxxxxx";
 
     [Theory]
     [InlineData("Turn on the office lights", "Done.", false, 4)]
@@ -40,6 +41,18 @@ public sealed class LiveVoiceTests
         Assert.Equal(Accepted, Previous.Relevant(Text) != null);
     }
 
+    [Theory]
+    [InlineData("Electricity use", "Compare electricity usage today with yesterday", true)]
+    [InlineData("Solar generation", "Compare solar generation this week to last week", true)]
+    [InlineData("Solar generation", "Compare electricity usage today with yesterday", false)]
+    [InlineData("Electricity use", "Compare electricity usage today with last week", false)]
+    [InlineData("Electricity use", "Compare electricity usage today with yesterday and turn off the lights", false)]
+    public void WakeFreeComparisonsRequireTheSameTopicAndMatchedPeriods(string Topic, string Text, bool Accepted)
+    {
+        var Previous = new LiveFollowUp("How much yesterday?", Topic + " was 4 kilowatt-hours.", ReplyKind.Fact, 5, false);
+        Assert.Equal(Accepted ? "time-comparison" : null, Previous.Relevant(Text));
+    }
+
     [Fact]
     public async Task RepeatedWakeInterruptsPlaybackAndCannotResumeThePreviousConversation()
     {
@@ -48,7 +61,7 @@ public sealed class LiveVoiceTests
         var Handler = new LocalServer();
         using var Http = new HttpClient(Handler) { BaseAddress = new("http://127.0.0.1:8081/") };
         using var Services = new ServiceCollection().AddSingleton<ILiveAssistantCoordinator>(
-            new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance)).BuildServiceProvider();
+            new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance, Options: new(OfficeKey))).BuildServiceProvider();
         var Endpoint = new Peer { Calendar = true };
         var Asr = new Recognition("Tell me about solar", "Hey Jarvis, turn on the kitchen lights", "Resume", "Stop");
         uint Id = 16;
@@ -60,6 +73,9 @@ public sealed class LiveVoiceTests
         Say(Session, 19);
         await Endpoint.FollowUps.Reader.ReadAsync(Token);
         Assert.True(Endpoint.Cancelled);
+        var Receipt = await Handler.Playback.Reader.ReadAsync(Token);
+        Assert.Equal(new LivePlaybackConfirmation(Handler.Id, Handler.Runs[1], "echomuse-unit"), Receipt);
+        Assert.False(Handler.Playback.Reader.TryRead(out _));
         Assert.Equal("turn on the kitchen lights", Handler.Calls[1].Message);
         Assert.True(Handler.Calls[1].NewConversation);
         Assert.Null(Handler.Calls[1].ConversationId);
@@ -211,17 +227,95 @@ public sealed class LiveVoiceTests
         Assert.Single(Handler.Calls);
     }
 
+    [Fact]
+    public async Task ANewRoomNeverFallsBackToTheLegacyMessageRoute()
+    {
+        var Handler = new LocalServer();
+        using var Http = new HttpClient(Handler) { BaseAddress = new("http://127.0.0.1:8081/") };
+        var Coordinator = new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance, Options: new(OfficeKey));
+        var Request = new UserRequest("What time is it?", "echomuse-peer", "kitchen")
+            { VoiceTrace = new(Guid.NewGuid(), 1, 12, "input", "input", "input", "en", 200) };
+        Assert.Equal("unavailable", (await Coordinator.ProcessAsync(Request, default)).Outcome);
+        Assert.Equal("unavailable", (await Coordinator.ProcessAsync(Request with { VoiceTrace = null }, default)).Outcome);
+        Assert.Equal(1, Handler.NativeRequests);
+        Assert.Empty(Handler.Calls);
+    }
+
+    [Fact]
+    public async Task ValidInvalidRequestKeepsItsWordingAndOutcomeOnLegacyHttp400()
+    {
+        var Handler = new LocalServer { BadRequest = true };
+        using var Http = new HttpClient(Handler) { BaseAddress = new("http://127.0.0.1:8081/") };
+        var Coordinator = new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance);
+        var Result = await Coordinator.ProcessAsync(new("set a timer for 25 hours"), default);
+        Assert.Equal("invalid-request", Result.Outcome);
+        Assert.Equal("Timers must be between one second and 24 hours.", Result.Response);
+        Assert.Single(Handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("replaced")]
+    [InlineData("duplicate")]
+    [InlineData("oversized")]
+    public async Task BrokenProgressiveStreamCannotCompleteOrResubmitAnAction(string Failure)
+    {
+        var Handler = new LocalServer { StreamFailure = Failure };
+        using var Http = new HttpClient(Handler) { BaseAddress = new("http://127.0.0.1:8081/") };
+        var Coordinator = new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance, Options: new(OfficeKey));
+        var Request = new UserRequest("What is a star?", "echomuse-unit", "office")
+            { VoiceTrace = new(Guid.NewGuid(), 1, 12, "input", "input", "input", "en", 200) };
+        var Text = new List<string>();
+        await Assert.ThrowsAsync<InvalidDataException>(() => Coordinator.ProcessStreamingAsync(Request,
+            (Chunk, _) => { Text.Add(Chunk); return Task.CompletedTask; }, default));
+        Assert.Equal("A star shines. ", Assert.Single(Text));
+        Assert.Single(Handler.Calls);
+        Assert.False(Handler.Playback.Reader.TryRead(out _));
+    }
+
+    [Fact]
+    public async Task SensorFormattingRemainsBufferedEvenWhenProgressiveRepliesAreEnabled()
+    {
+        var Handler = new LocalServer { Temperature = true };
+        using var Http = new HttpClient(Handler) { BaseAddress = new("http://127.0.0.1:8081/") };
+        var Coordinator = new LiveAssistantCoordinator(Http, NullLogger<LiveAssistantCoordinator>.Instance,
+            new(TimeZoneInfo.Utc, "sensor.outdoor", null), new(OfficeKey));
+        var Request = new UserRequest("What is the outdoor temperature?", "echomuse-unit", "office")
+            { VoiceTrace = new(Guid.NewGuid(), 1, 12, "input", "input", "input", "en", 200) };
+        var Text = new List<string>();
+        await Coordinator.ProcessStreamingAsync(Request,
+            (Chunk, _) => { Text.Add(Chunk); return Task.CompletedTask; }, default);
+        Assert.Equal("Outdoor temperature is 75 degrees Fahrenheit.", Assert.Single(Text));
+        Assert.Equal("What is the state of sensor.outdoor?", Assert.Single(Handler.Calls).Message);
+    }
+
     private sealed class LocalServer : HttpMessageHandler
     {
         public Guid Id { get; } = Guid.NewGuid();
         public List<UserRequest> Calls { get; } = [];
+        public List<Guid> Runs { get; } = [];
+        public Channel<LivePlaybackConfirmation> Playback { get; } = Channel.CreateUnbounded<LivePlaybackConfirmation>();
         public FollowUpWindows? Windows;
         public string? FirstAnswer;
         public Channel<ListeningReport> Reports { get; } = Channel.CreateUnbounded<ListeningReport>();
-        public bool Fail;
+        public bool Fail, BadRequest, Temperature;
+        public int NativeRequests;
+        public string? StreamFailure;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage Message, CancellationToken Token)
         {
             Assert.Equal(HttpMethod.Post, Message.Method);
+            if (Message.RequestUri!.AbsolutePath == "/api/native/message")
+            {
+                Assert.Equal(OfficeKey, Assert.Single(Message.Headers.GetValues("X-Office-Token")));
+                NativeRequests++;
+                return new(System.Net.HttpStatusCode.NotFound);
+            }
+            if (Message.RequestUri!.AbsolutePath == "/api/office/playback")
+            {
+                Assert.Equal(OfficeKey, Assert.Single(Message.Headers.GetValues("X-Office-Token")));
+                await Playback.Writer.WriteAsync((await Message.Content!.ReadFromJsonAsync<LivePlaybackConfirmation>(Token))!, Token);
+                return new();
+            }
             if (Message.RequestUri!.AbsolutePath.EndsWith("/listening"))
             {
                 await Reports.Writer.WriteAsync((await Message.Content!.ReadFromJsonAsync<ListeningReport>(Token))!, Token);
@@ -230,8 +324,34 @@ public sealed class LiveVoiceTests
             Assert.Equal("/api/test/message", Message.RequestUri!.AbsolutePath);
             Calls.Add((await Message.Content!.ReadFromJsonAsync<UserRequest>(Token))!);
             if (Fail) throw new HttpRequestException();
+            Runs.Add(Guid.NewGuid());
+            if (BadRequest)
+                return new(System.Net.HttpStatusCode.BadRequest) { Content = JsonContent.Create(new RequestResult(
+                    "Timers must be between one second and 24 hours.", null, "timer", Runs[^1], "invalid-request", [], null, 0)) };
+            if (Temperature)
+            {
+                Assert.Empty(Message.Headers.Accept);
+                return new() { Content = JsonContent.Create(new RequestResult("Weather station is 75 degrees Fahrenheit.",
+                    Id, "direct-intent", Runs[^1], "succeeded", ["sensor.outdoor"], null, 0)) };
+            }
+            if (StreamFailure != null)
+            {
+                Assert.Equal("application/x-ndjson", Assert.Single(Message.Headers.Accept).MediaType);
+                const string Initial = "A star shines. ";
+                var Final = new RequestResult(StreamFailure == "replaced" ? "Changed." : Initial, Id, "language-model",
+                    Runs[^1], "succeeded", [], null, 0);
+                var End = System.Text.Json.JsonSerializer.Serialize(new LiveVoiceFrame(Result: Final)) + "\n";
+                var Lines = System.Text.Json.JsonSerializer.Serialize(new LiveVoiceFrame(Initial)) + "\n" + (StreamFailure switch
+                {
+                    "missing" => "",
+                    "oversized" => new string('x', 512 * 1024),
+                    "duplicate" => End + End,
+                    _ => End
+                });
+                return new() { Content = new StringContent(Lines, System.Text.Encoding.UTF8, "application/x-ndjson") };
+            }
             return new() { Content = JsonContent.Create(new RequestResult("10 kWh", Id, "language-model",
-                Guid.NewGuid(), "succeeded", [], null, 25, Calls.Count == 1 && FirstAnswer != null ? FirstAnswer : "Ten kilowatt hours.")
+                Runs[^1], "succeeded", [], null, 25, Calls.Count == 1 && FirstAnswer != null ? FirstAnswer : "Ten kilowatt hours.")
                 { FollowUp = Windows }) };
         }
     }
@@ -534,6 +654,57 @@ public sealed class LiveVoiceTests
         State.Complete(new(new(1, 1), false, 123, 0), Limit - TimeSpan.FromSeconds(5));
         Assert.Equal(Limit, State.Until);
         Assert.Equal(ListeningPhase.Closed, State.Tick(Limit));
+    }
+
+    [Fact]
+    public async Task SilencingProgressiveSpeechAllowsPendingWorkButNeverAcknowledgesItAsPlayed()
+    {
+        using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var Token = Deadline.Token;
+        var Coordinator = new PendingAnswer();
+        using var Services = new ServiceCollection().AddSingleton<ILiveAssistantCoordinator>(Coordinator).BuildServiceProvider();
+        var Endpoint = new Peer();
+        var Asr = new Recognition("What's the forecast?", "Stop talking", "Stop");
+        uint Id = 16;
+        var Session = new LiveVoiceSession(Endpoint, Asr, Endpoint, Services.GetRequiredService<IServiceScopeFactory>(),
+            "unit", 1, () => ++Id, Limit, 400, NullLogger.Instance, AssistantArea: "office");
+        var Running = Session.RunAsync(Token);
+        Say(Session, 0);
+        Assert.Equal("Sunny tomorrow.", await Endpoint.Said.Reader.ReadAsync(Token));
+        Assert.False(Coordinator.Finished.Task.IsCompleted);
+        Say(Session, 19);
+        await Endpoint.FollowUps.Reader.ReadAsync(Token);
+        Assert.True(Endpoint.Cancelled);
+        Coordinator.Release.SetResult();
+        Assert.True(await Coordinator.Finished.Task.WaitAsync(Token));
+        Say(Session, 38);
+        await Running;
+        Assert.False(Endpoint.Said.Reader.TryRead(out _));
+        Assert.Equal(0, Coordinator.Receipts);
+    }
+
+    private sealed class PendingAnswer : ILiveAssistantCoordinator
+    {
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Receipts;
+        public async Task<RequestResult> ProcessLiveAsync(UserRequest Request, Func<string, CancellationToken, Task> OnEarlyText,
+            CancellationToken Token)
+        {
+            try
+            {
+                await OnEarlyText("Sunny tomorrow. ", Token);
+                await Release.Task.WaitAsync(Token);
+                await OnEarlyText("Light wind.", Token);
+                return new("Sunny tomorrow. Light wind.", Guid.NewGuid(), "language-model", Guid.NewGuid(), "succeeded", [], null, 0);
+            }
+            finally { Finished.TrySetResult(!Token.IsCancellationRequested); }
+        }
+        public Task ReportPlaybackAsync(Guid Conversation, Guid Run, string SatelliteId) { Receipts++; return Task.CompletedTask; }
+        public Task ReportListeningAsync(Guid Run, ListeningReport Report) => Task.CompletedTask;
+        public Task<RequestResult> ProcessAsync(UserRequest Request, CancellationToken Token) => throw new NotSupportedException();
+        public Task<RequestResult> ProcessStreamingAsync(UserRequest Request, Func<string, CancellationToken, Task> OnText,
+            CancellationToken Token) => throw new NotSupportedException();
     }
 
     [Fact]

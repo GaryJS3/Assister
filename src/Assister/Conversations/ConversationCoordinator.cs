@@ -28,7 +28,11 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
     public Task<RequestResult> ProcessClientStreamingAsync(UserRequest Request, Func<string, CancellationToken, Task> OnText, CancellationToken CancellationToken)
         => ProcessCoreAsync(Request, OnText, CancellationToken, AuthoritativeText: true);
 
-    private async Task<RequestResult> ProcessCoreAsync(UserRequest Request, Func<string, CancellationToken, Task>? OnText, CancellationToken CancellationToken, bool AuthoritativeText = false)
+    internal Task<RequestResult> ProcessOfficeAsync(UserRequest Request, Func<string, CancellationToken, Task>? OnText, CancellationToken Token)
+        => ProcessCoreAsync(Request, OnText, Token, Office: true);
+
+    private async Task<RequestResult> ProcessCoreAsync(UserRequest Request, Func<string, CancellationToken, Task>? OnText,
+        CancellationToken CancellationToken, bool AuthoritativeText = false, bool Office = false)
     {
         var ContinuationTime = UtcNow;
         var SourceDevice = Request.DeviceId ?? Request.SatelliteId;
@@ -49,9 +53,32 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
         if (string.IsNullOrWhiteSpace(Request.Message) || Request.Message.Length > 1000 || string.IsNullOrWhiteSpace(Request.SatelliteId)
             || Request.SatelliteId.Length > 128 || Request.Area?.Length > 128 || !RequestInputLimits.ValidDocuments(Request))
         { return await Coordinator.ProcessAsync(Request, CancellationToken); }
-        // Stop must reach the active operation rather than wait behind its conversation lock.
-        if (StopCommands.IsStop(Request.Message)) { return await Coordinator.ProcessAsync(Request, CancellationToken); }
         var Gate = Locks.For(Request.SatelliteId);
+        if (StopCommands.IsStop(Request.Message))
+        {
+            // Stop playback immediately. If the conversation is idle, discard any unanswered scheduling prompt.
+            var Stopped = await Coordinator.ProcessAsync(Request, CancellationToken);
+            if (!Gate.Wait(0)) return Stopped;
+            try
+            {
+                var Since = ContinuationTime.ToUnixTimeSeconds() - Lifetime - 1;
+                var Recent = Database.Conversations.Where(Row => Row.SatelliteId == Request.SatelliteId && Row.UpdatedAt >= Since);
+                if (Request.ConversationId is { } Requested) Recent = Recent.Where(Row => Row.Id == Requested);
+                var Candidates = await Recent
+                    .OrderByDescending(Row => Row.UpdatedAt).Take(32).ToListAsync(CancellationToken);
+                if (Candidates.FirstOrDefault(CanContinue) is { } Current &&
+                    JsonSerializer.Deserialize<DeviceConversationContext>(Current.DeviceContextJson) is { } Context &&
+                    (Context.ReminderTime != null || Context.TimerChoices != null))
+                {
+                    Context.ReminderTime = null;
+                    Context.TimerChoices = null;
+                    Current.DeviceContextJson = JsonSerializer.Serialize(Context);
+                    await Database.SaveChangesAsync(CancellationToken);
+                }
+            }
+            finally { Gate.Release(); }
+            return Stopped;
+        }
         await Gate.WaitAsync(CancellationToken);
         try
         {
@@ -122,8 +149,9 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
             }
             var Result = await Coordinator.ProcessWithHistoryAsync(Request with { ConversationId = Conversation.Id }, History, CancellationToken,
                 OnText is null ? null : Deliver, DeviceContext);
-            if (OnText is not null && !Emitted) { await OnText(AuthoritativeText ? Result.Response : Result.SpokenResponse ?? VoiceFormatter.Format(Result.Response), CancellationToken); }
+            if (OnText is not null && !Emitted && !Office) { await OnText(AuthoritativeText ? Result.Response : Result.SpokenResponse ?? VoiceFormatter.Format(Result.Response), CancellationToken); }
             DeviceContext.LastResponseRunId = Result.TraceId;
+            DeviceContext.OfficePlaybackPending = Office;
             DeviceContext.ResponseFinishedAt = UtcNow;
             Conversation.UpdatedAt = DeviceContext.ResponseFinishedAt.Value.ToUnixTimeSeconds();
             Conversation.DeviceContextJson = JsonSerializer.Serialize(DeviceContext);
@@ -135,29 +163,40 @@ public sealed class ConversationCoordinator(AssisterDbContext Database, RequestC
         finally { Gate.Release(); }
     }
 
-    public async Task MarkResponseFinishedAsync(Guid ConversationId, CancellationToken Token, string? ExpectedDeviceId = null,
+    public Task MarkResponseFinishedAsync(Guid ConversationId, CancellationToken Token, string? ExpectedDeviceId = null,
         Guid? ExpectedRunId = null)
+        => FinishAsync(ConversationId, Token, ExpectedDeviceId, ExpectedRunId, false);
+
+    internal Task<bool> MarkOfficeFinishedAsync(Guid ConversationId, string Device, Guid Run, CancellationToken Token)
+        => FinishAsync(ConversationId, Token, Device, Run, true);
+
+    private async Task<bool> FinishAsync(Guid ConversationId, CancellationToken Token, string? ExpectedDeviceId,
+        Guid? ExpectedRunId, bool Office)
     {
         var Satellite = await Database.Conversations.AsNoTracking().Where(Row => Row.Id == ConversationId)
             .Select(Row => Row.SatelliteId).SingleOrDefaultAsync(Token);
-        if (Satellite is null) return;
+        if (Satellite is null || Office && Satellite != ExpectedDeviceId) return false;
         var Gate = Locks.For(Satellite);
         await Gate.WaitAsync(Token);
         try
         {
             var Conversation = await Database.Conversations.FindAsync([ConversationId], Token);
-            if (Conversation is null) return;
+            if (Conversation is null) return false;
             await Database.Entry(Conversation).ReloadAsync(Token);
-            if (Database.Entry(Conversation).State == EntityState.Detached) return;
+            if (Database.Entry(Conversation).State == EntityState.Detached) return false;
             DeviceConversationContext Context;
             try { Context = JsonSerializer.Deserialize<DeviceConversationContext>(Conversation.DeviceContextJson) ?? new(); }
-            catch (JsonException) { return; }
-            if (ExpectedDeviceId is not null && Context.SourceDeviceId != ExpectedDeviceId) return;
-            if (Context.LastResponseRunId is not null && Context.LastResponseRunId != ExpectedRunId) return;
+            catch (JsonException) { return false; }
+            if (ExpectedDeviceId is not null && Context.SourceDeviceId != ExpectedDeviceId) return false;
+            if (Context.LastResponseRunId is not null && Context.LastResponseRunId != ExpectedRunId) return false;
+            if (Office && (!Context.OfficePlaybackPending || Context.LastResponseRunId != ExpectedRunId ||
+                Context.ResponseFinishedAt is not { } Sent || UtcNow - Sent > TimeSpan.FromMinutes(5))) return false;
+            Context.OfficePlaybackPending = false;
             Context.ResponseFinishedAt = UtcNow;
             Conversation.UpdatedAt = Context.ResponseFinishedAt.Value.ToUnixTimeSeconds();
             Conversation.DeviceContextJson = JsonSerializer.Serialize(Context);
             await Database.SaveChangesAsync(Token);
+            return true;
         }
         finally { Gate.Release(); }
     }

@@ -73,7 +73,9 @@ public sealed class ReminderTool(string Name, LocalStore Store, IConfiguration C
         var Rows = await Store.QueryAsync("""
             SELECT Id,Message,SatelliteId,TimeZone,Hour,Minute,Weekday,NextDueAt,
                 COALESCE((SELECT OneTime FROM ReminderPolicies WHERE ReminderId=Reminders.Id),0),
-                COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge') FROM Reminders
+                COALESCE((SELECT Importance FROM ReminderPolicies WHERE ReminderId=Reminders.Id),'acknowledge'),
+                (SELECT ReminderId FROM ReminderPauses WHERE ReminderId=Reminders.Id),
+                (SELECT ResumeAt FROM ReminderPauses WHERE ReminderId=Reminders.Id) FROM Reminders
             WHERE Status='active' AND (SatelliteId=$p0 OR SatelliteId=$p3) AND ($p1 IS NULL OR Id=$p1) ORDER BY NextDueAt,Id LIMIT 10 OFFSET $p2
             """, Token, Satellite, Id?.ToString(), Name == "reminder_get" ? Offset : 0, BroadcastRoute);
         if (Name == "reminder_get")
@@ -142,7 +144,8 @@ public sealed class ReminderTool(string Name, LocalStore Store, IConfiguration C
         await Transaction.CommitAsync(Token);
         return Count == 0 ? Error("Reminder changed or the satellite has 100 reminders. Refresh before trying again.")
             : JsonSerializer.Serialize(new { status = Previous is null ? "created" : "updated",
-                reminder = new ReminderItem(Id.ToString()!, Input.Message.Trim(), Destination, Zone!.Id, Input.Hour, Input.Minute, Input.Weekday, Next, OneTime, Importance) });
+                reminder = new ReminderItem(Id.ToString()!, Input.Message.Trim(), Destination, Zone!.Id, Input.Hour, Input.Minute, Input.Weekday, Next, OneTime, Importance,
+                    Previous?.Paused ?? false, Previous?.ResumeAt) });
     }
 
     private static string Error(string Message) => JsonSerializer.Serialize(new { error = Message });

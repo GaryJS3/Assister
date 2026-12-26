@@ -64,7 +64,7 @@ public sealed class TimerExpiryService(IServiceScopeFactory Scopes, SatelliteMan
         foreach (var Id in Satellites.ConnectedIds)
         {
             if (Satellites.IsBusy(Id) || !Satellites.State(Id).Capabilities.AnnouncementPlayback) { continue; }
-            var Pending = await Store.QueryAsync("SELECT Id,Name,SatelliteId FROM Timers WHERE Status='notification-pending' AND SatelliteId=$p0 AND Id NOT IN (SELECT TimerId FROM TimerDeviceGroups) ORDER BY DueAt,Id LIMIT 1", Token, Id);
+            var Pending = await Store.QueryAsync("SELECT Id,Name,SatelliteId,DueAt FROM Timers WHERE Status='notification-pending' AND SatelliteId=$p0 AND Id NOT IN (SELECT TimerId FROM TimerDeviceGroups) ORDER BY DueAt,Id LIMIT 1", Token, Id);
             Candidates.AddRange(Pending);
         }
         // Bound concurrent synthesis; no SQLite operations run concurrently on the scoped connection.
@@ -89,7 +89,13 @@ public sealed class TimerExpiryService(IServiceScopeFactory Scopes, SatelliteMan
         }
         async Task<(string Id, bool Delivered)> DeliverAsync(string[] Row)
         {
-            try { return (Row[0], await Satellites.AnnounceAsync(Row[2], $"Your {Row[1]} has finished.", Tts, Token, Importance: AnnouncementImportance.Alarm)); }
+            try
+            {
+                var Target = new AlertTarget("timer", Row[1])
+                    { ScheduleId = Row[0], DueAt = long.Parse(Row[3], System.Globalization.CultureInfo.InvariantCulture) };
+                return (Row[0], await Satellites.AnnounceAsync(Row[2], $"Your {Row[1]} has finished.", Tts, Token,
+                    Importance: AnnouncementImportance.Alarm, Target: Target));
+            }
             catch (OperationCanceledException) when (Token.IsCancellationRequested) { return (Row[0], false); }
             catch (Exception Error) when (Error is IOException or InvalidOperationException or System.Net.Sockets.SocketException or OperationCanceledException)
             {

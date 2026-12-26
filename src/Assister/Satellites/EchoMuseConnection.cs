@@ -151,26 +151,36 @@ public sealed class EchoMuseConnection(string DeviceId, string Id, string Label,
             Voice?.Cancel(); Announcement?.Done.TrySetException(new IOException("Controller disconnected.")); }
     }
     public IAsyncEnumerable<AudioChunk> ReceiveAudioAsync(CancellationToken Token) => throw new InvalidOperationException("An activation is required.");
-    public Task SendAudioAsync(IAsyncEnumerable<AudioChunk> Chunks, CancellationToken Token) => PlayAsync(Chunks, false, Token);
-    private async Task PlayAsync(IAsyncEnumerable<AudioChunk> Chunks, bool IsTone, CancellationToken Token, string? SessionId = null)
+    public Task SendAudioAsync(IAsyncEnumerable<AudioChunk> Chunks, CancellationToken Token) => PlayAsync(Chunks, Token);
+    private async Task PlayAsync(IAsyncEnumerable<AudioChunk> Chunks, CancellationToken Token, Turn? CueTurn = null)
     {
         var Wave = await VoiceAudioStore.Wave48kAsync(Chunks, Token);
         var AudioId = Audio.Add(Wave);
-        var Operation = new Playback(Guid.NewGuid().ToString(), RunTracing.RunId == Guid.Empty ? null : RunTracing.RunId, SessionId);
-        lock (Gate)
-        {
-            if (Announcement is not null || (!IsTone && Voice is not null)) { Audio.Remove(AudioId); throw new IOException("Satellite is busy."); }
-            Announcement = Operation;
-        }
+        var Operation = new Playback(Guid.NewGuid().ToString(), RunTracing.RunId == Guid.Empty ? null : RunTracing.RunId, CueTurn?.SessionId);
+        var Published = false;
         try
         {
-            if (IsTone) { await Send(new { type = "tone", requestId = Operation.Id, sessionId = SessionId, deviceId = DeviceId, audioUrl = Url(AudioId) }, Token); }
-            else { await Send(new { type = "play", requestId = Operation.Id, deviceId = DeviceId, audioUrl = Url(AudioId), kind = "announcement" }, Token); }
+            Task Sending;
+            lock (Gate)
+            {
+                // Stop may win while rendering the cue. Recheck the exact turn
+                // before queuing the send, in the same order as turn_cancel.
+                Token.ThrowIfCancellationRequested();
+                if (CueTurn != null && (!ReferenceEquals(Voice, CueTurn) || CueTurn.ControllerEnded || CueTurn.IsCancelled))
+                    throw new OperationCanceledException(Token);
+                if (Announcement is not null || (CueTurn == null && Voice is not null)) throw new IOException("Satellite is busy.");
+                Announcement = Operation;
+                Published = true;
+                Sending = CueTurn != null
+                    ? Send(new { type = "tone", requestId = Operation.Id, sessionId = CueTurn.SessionId, deviceId = DeviceId, audioUrl = Url(AudioId) }, Token)
+                    : Send(new { type = "play", requestId = Operation.Id, deviceId = DeviceId, audioUrl = Url(AudioId), kind = "announcement" }, Token);
+            }
+            await Sending;
             if (!await Operation.Done.Task.WaitAsync(TimeSpan.FromSeconds(110), Token)) { throw new IOException("Announcement playback failed."); }
         }
         catch
         {
-            if (!Operation.StopRequested) { await TryStopAsync(new { type = "stop", requestId = Operation.Id, deviceId = DeviceId }); }
+            if (Published && !Operation.StopRequested) { await TryStopAsync(new { type = "stop", requestId = Operation.Id, deviceId = DeviceId }); }
             throw;
         }
         finally { lock (Gate) { if (ReferenceEquals(Announcement, Operation)) { Announcement = null; } } Audio.Remove(AudioId); }
@@ -375,7 +385,7 @@ public sealed class EchoMuseConnection(string DeviceId, string Id, string Label,
         public bool SupportsTonePlayback => Owner.FeedbackPlaybackSupported && !ControllerEnded;
         // Opt-in for audited controllers with incremental WAV fetching and device-stream playback.
         public bool SupportsStreamingPlayback => Owner.StreamingPlaybackEnabled;
-        public Task PlayToneAsync(IAsyncEnumerable<AudioChunk> Chunks, CancellationToken Token) => Owner.PlayAsync(Chunks, true, Token, SessionId);
+        public Task PlayToneAsync(IAsyncEnumerable<AudioChunk> Chunks, CancellationToken Token) => Owner.PlayAsync(Chunks, Token, this);
         public async Task SendAudioAsync(IAsyncEnumerable<AudioChunk> Chunks, CancellationToken Token)
         {
             if (await End.Task.WaitAsync(Token) != "speech_end") { throw new OperationCanceledException(Token); }

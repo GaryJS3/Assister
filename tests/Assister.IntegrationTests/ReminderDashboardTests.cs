@@ -30,6 +30,7 @@ public sealed class ReminderDashboardTests
             Assert.Equal("Take vitamin", Row.GetProperty("message").GetString());
             var Changed = Input with { Message = "Take out trash", Hour = 18, Weekday = 0, SatelliteId = "all" };
             Assert.Equal(HttpStatusCode.NoContent, (await Http.PutAsJsonAsync("/api/reminders/" + Id, Changed)).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await Http.PostAsync("/api/reminders/" + Id + "/pause", null)).StatusCode);
         }
         await using (var Factory = new Application(PathName))
         {
@@ -40,6 +41,10 @@ public sealed class ReminderDashboardTests
             Assert.Equal("all", Row.GetProperty("satelliteId").GetString());
             Assert.Equal(18, Row.GetProperty("hour").GetInt32());
             Assert.Equal(0, Row.GetProperty("weekday").GetInt32());
+            Assert.True(Row.GetProperty("paused").GetBoolean());
+            Assert.Equal(HttpStatusCode.NoContent, (await Http.PostAsync("/api/reminders/" + Id + "/resume", null)).StatusCode);
+            var Resumed = await Http.GetFromJsonAsync<JsonElement>("/api/reminders");
+            Assert.False(Assert.Single(Resumed.GetProperty("items").EnumerateArray()).GetProperty("paused").GetBoolean());
             Assert.Equal(HttpStatusCode.NoContent, (await Http.DeleteAsync("/api/reminders/" + Id)).StatusCode);
             Assert.Empty((await Http.GetFromJsonAsync<JsonElement>("/api/reminders")).GetProperty("items").EnumerateArray());
             Assert.Equal(HttpStatusCode.NotFound, (await Http.DeleteAsync("/api/reminders/" + Id)).StatusCode);

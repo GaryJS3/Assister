@@ -27,9 +27,7 @@ public static class AnnouncementLevels
         @"^(?:please\s+)?(?:acknowledge|acknowledged|dismiss)(?:\s+(?:all\s+)?(?:(?:satellite\s+)?alerts|notifications|reminders|alarms))?[.!?]*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
-    public static bool IsAcknowledgement(string Text) => Regex.IsMatch(Text,
-        @"\b(?:acknowledged?|stop|cancel|heard|dismiss|dismissed|got\s+it|understood)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    public static bool IsAcknowledgement(string Text) => AlertDismissal.Parse(Text) != null;
 }
 
 // Providers implement this only when they can initiate a microphone-only activation.

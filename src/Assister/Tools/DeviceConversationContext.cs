@@ -14,7 +14,10 @@ public sealed record ControlAttempt(string Action, string[] EntityIds, string Ou
 public sealed class DeviceConversationContext
 {
     public Assister.Satellites.PendingAnnouncement? Announcement { get; set; }
+    public Assister.Modules.Timers.TimerChoices? TimerChoices { get; set; }
+    public Assister.Modules.Reminders.PendingReminderTime? ReminderTime { get; set; }
     public Guid? LastResponseRunId { get; set; }
+    public bool OfficePlaybackPending { get; set; }
     public string? SourceDeviceId { get; set; }
     public DateTimeOffset? ResponseFinishedAt { get; set; }
     public DeviceReference[] References { get; set; } = [];
@@ -72,6 +75,9 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
     {
         Conversation?.Expire();
         var Normalized = LanguageParser.Normalize(Text);
+        // Validate the complete utterance before splitting clauses for the legacy model parser.
+        if (IntentClassifier.TryDirectionalLightLevel(IntentClassifier.Normalize(Normalized), out var Level))
+            return Level?.BrightnessPercent is >= 0 and <= 100 ? new("set_brightness", Level.Target, Level.BrightnessPercent) : null;
         var FollowUp = Match(Normalized, @"^(?<reference>(?:the )?(?:light|fan|switch|device|one) we were just talking about),? (?:can|could|would) you (?:go ahead and )?(?<command>turn (?:it|that|them) (?:on|off))$");
         if (FollowUp.Success)
             Normalized = FollowUp.Groups["command"].Value.Replace(" it ", " " + FollowUp.Groups["reference"].Value + " ", StringComparison.Ordinal)

@@ -201,6 +201,36 @@ public sealed class TimerDeliveryTests
         Assert.Equal(0, Manager.ActiveSessionCount);
     }
 
+    [Fact]
+    public async Task TimerRingsAndRepeatsWhileReminderWaitsForItsOwnAcknowledgement()
+    {
+        await using var Database = await OpenAsync(":memory:");
+        var Store = new LocalStore(Database);
+        var Clock = new TestClock();
+        var Manager = new SatelliteManager(Clock: Clock);
+        var Speaker = new Satellite("office");
+        Register(Manager, Speaker);
+        var Speech = new Tts();
+        Assert.True(await Manager.AnnounceAsync("office", "Reminder", Speech, default,
+            Importance: AnnouncementImportance.Acknowledge));
+        await InsertAsync(Store, "office", 1);
+        await Service(Manager).TickAsync(Store, Speech, default);
+        Assert.Equal(2, Speaker.Deliveries);
+        Assert.Single(await Store.QueryAsync("SELECT Id FROM Timers WHERE Status='completed'", default));
+        Clock.Advance(10);
+        await Manager.RepeatAnnouncementAsync("office", Speech, default);
+        Assert.Equal(3, Speaker.Deliveries);
+        Assert.True(await Manager.AcknowledgeAsync("office", "dismiss alert", default));
+        Clock.Advance(589);
+        await Manager.RepeatAnnouncementAsync("office", Speech, default);
+        Assert.Equal(3, Speaker.Deliveries);
+        Clock.Advance(1);
+        await Manager.RepeatAnnouncementAsync("office", Speech, default);
+        Assert.Equal(4, Speaker.Deliveries);
+        Assert.True(await Manager.AcknowledgeAsync("office", "dismiss alert", default));
+        Assert.Empty(Manager.PendingAnnouncementIds);
+    }
+
     private static TimerExpiryService Service(SatelliteManager Manager) => new(null!, Manager, NullLogger<TimerExpiryService>.Instance);
     private static async Task<AssisterDbContext> OpenAsync(string FileName)
     {

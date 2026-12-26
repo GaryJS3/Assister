@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Assister.Contracts;
+using Assister.Modules.Briefings;
 using Assister.Tools;
 
 namespace Assister.Voice;
@@ -20,18 +21,20 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
         var Control = ControlRequest.Parse(Question) != null;
         var Device = Control || Result.EntityIds.Any(Id => Id.Split('.')[0] is "light" or "switch" or "fan") || PreviousDevice && Continuing ||
             Matches(Words, @"\b(lights?|lamps?|fans?|switches|switch|brightness|volume)\b");
-        var Clarify = Result.Outcome == "ambiguous" || Answer.EndsWith('?');
+        var Clarify = Result.Outcome == "ambiguous" || Result.HandledBy is not ("timer" or "reminder") && Answer.EndsWith('?');
         var Command = Result.Outcome == "succeeded" && (Control ||
-            Result.HandledBy is "satellite-volume" or "satellite-announcement" or "satellite-acknowledgement" ||
-            Result.HandledBy is "timer" or "reminder" && Matches(Words, @"^(set|start|create|cancel|stop|remind|delete|pause|resume)\b"));
+            Result.HandledBy is "satellite-volume" or "satellite-announcement" or "satellite-acknowledgement" or "satellite-snooze" ||
+            Result.HandledBy is "timer" or "reminder" && !Matches(Words, @"^(what|whats|how|list|show)\b"));
         var Fact = Result.HandledBy is "direct-intent" or "action-receipt" or "timer" ||
             Matches(Words, @"\b(time|temperature|degrees|weather|forecast|date|humidity|battery|solar|state|how hot|how cold)\b");
         var (Kind, Seconds) = Clarify ? (ReplyKind.Clarification, Windows.Clarification)
             : Command ? (ReplyKind.Command, Windows.Command)
             : Continuing ? (ReplyKind.Conversation, Windows.Conversation)
             : Fact ? (ReplyKind.Fact, Windows.Fact) : (ReplyKind.General, Windows.General);
-        return new(Question, Answer, Kind, Seconds, Device);
+        return new(Question, Answer, Kind, Seconds, Device) { Module = Result.HandledBy };
     }
+
+    private string? Module { get; init; }
 
     // Return a diagnostic reason for permitted continuations. Never send a rejected
     // transcript to the controller or ask a model to judge background speech.
@@ -43,8 +46,16 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
             or "repeat that" or "what do you mean" or "what about the other one" or "how about the other one")
             return "continuation";
 
+        if (Module == "timer" && Matches(Words, @"^(cancel|stop) (the )?(\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) (one|timer)( please)?$"))
+            return "timer-selection";
         if (Kind == ReplyKind.Clarification)
         {
+            if (Module == "reminder" && Matches(Words, @"^[ap] ?m( please)?$")) return "clarification-option";
+            if (Module == "timer" && Matches(Words, @"^(the )?(number )?(\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)( one| timer)?( please)?$"))
+                return "clarification-choice";
+            if (Module == "timer" && Words.EndsWith(" timer") && Words.Split(' ').Length <= 6 &&
+                (" " + Prior + " ").Contains(" " + Regex.Replace(Words, @"^(?:the |my )", "") + " ", StringComparison.Ordinal))
+                return "clarification-option";
             if (Matches(Words, @"^(yes|no|both|neither|all of them|both of them|the (first|second|other) one|on|off|that one)( please)?$"))
                 return "clarification-choice";
             if (Words.Length > 0 && Words.Split(' ').Length <= 6 && (" " + Prior + " ").Contains(" " + Words + " ", StringComparison.Ordinal))
@@ -67,6 +78,8 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
                 return "device-correction";
         }
 
+        if (HouseholdMeasurements.RelatedComparison(Words, Prior))
+            return "time-comparison";
         if (Matches(Words, @"^(and |what about |how about |and what about |and how about )?(today|yesterday|tomorrow|now|tonight|(last |next |this )?(week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))( instead)?$") &&
             Matches(Prior, @"\b(time|date|temperature|weather|forecast|solar|energy|today|yesterday|tomorrow|week|month|year|rain|degrees|hot|cold)\b"))
             return "time-comparison";

@@ -2,6 +2,10 @@
 
 [Architecture and rollout plan](realtime-pipeline.md) · [EchoMuse provider](echomuse-provider.md) · [Adaptive endpointing](voice-s3-adaptive-endpointing.md)
 
+**December 25, local checks.** The [reliability review](reliability-2026-12-25.md) covers playback receipts,
+progressive speech, cancellation, command replay and dedicated room isolation. Physical interruption
+acceptance remains open. The installed Office results below predate this controller and host pair.
+
 **Office assistant, 23 December UTC.** The [Office host](office-assistant.md) now routes verified speech to the running Assister coordinator. Actions are real. Restore the simulator before running any synthetic action matrices. Other rooms still use TurnBased.
 
 **Earlier Phase 2B simulator, 23 December UTC.** The [development pair](office-duplex-results.md#office-development-installation) used simulated actions. A read-only check at 04:00 UTC found the expected host hashes, both Office connections and fresh wake telemetry.

@@ -1,10 +1,49 @@
 # Assister progress
 
-Updated: October 12, 2026. This file records completed work and verification; [roadmap.md](roadmap.md) records planned work. [PROJECT.md](PROJECT.md) contains durable architectural decisions.
+Updated December 25, 2026. See [roadmap.md](roadmap.md) for planned work and [PROJECT.md](PROJECT.md) for architectural decisions.
 
 ## Current state
 
-### Latest deployed baseline — October 12, 2026
+### December 25, 2026 — stored request audit
+
+Compared the [offline request replay](tools/Assister.RequestAudit/README.md) with the previously
+installed controller using the same Home Assistant snapshot. The review included 1,060 saved turns,
+six other requests with text and 45 acknowledgement-window transcripts. No historical device
+commands were sent to the household. Three available microphone clips matched their stored transcripts.
+All five saved intent examples passed.
+
+The audit added support for absolute “dim” and “lights down to” commands and self-corrections
+across question marks. Direct room-temperature questions can use a configured sensor to break
+a tie. Name recovery accepts a single JSON code block and still requires confirmation.
+Release validation passed 1,006 unit/component, 125 integration and 20 browser-script tests.
+See the [earlier reliability review](docs/reliability-2026-12-25.md) for the original baseline.
+
+### December 25, 2026 — local Release validation
+
+The [ten-item review and rollout checklist](docs/reliability-2026-12-25.md) separates software tests
+from physical acceptance. The controller and dedicated Echo host published successfully.
+965 unit/component, 125 integration and 20 browser-script tests passed. The published dashboard
+paused a reminder, preserved the pause across reload, then restored its next occurrence on resume.
+This used an isolated database. No controller, host or firmware was deployed during this review.
+
+- Office alerts now retain pending repeats across restarts. [Scheduling](docs/schedule-commands.md)
+  supports named dismissal, snooze, adjustments, numbered choices, AM/PM clarification and pause/resume.
+- Matching playback receipts renew follow-up context. Approved prose can start speaking early.
+  Additional dedicated rooms require separate credentials and recorded acceptance checks.
+- Cached intent definitions, submission notifications and cached diagnostic summaries reduce repeated
+  work. VoiceBench passed 280 text and 30 audio routing trials. These count separately from the suite.
+- [Household briefings](docs/household-briefings.md) support scoped preferences, local dates, current
+  readings and matched energy comparisons. Scheduled delivery defaults to off.
+
+### December 23–24, 2026 — earlier Office hardware evidence
+
+The [Office installation log](docs/office-assistant.md) records real voice requests, device playback
+and a scheduled Notify reminder. A temporary controller exercised a timer and acknowledgement.
+Those checks predate the December 25 changes. Kitchen and MBedroom still use the managed TurnBased path.
+
+## Historical checkpoints
+
+### October 12, 2026 — deployed baseline
 
 Runtime 691874134e93acb4d759dc8004748f46cbfb173b adds daily/weekly reminders,
 dashboard management, and gated AI create/get/edit/cancel tools. All 391 tests pass

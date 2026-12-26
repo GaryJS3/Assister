@@ -1,0 +1,17 @@
+[
+  {"wave": "rt-stop.wav", "expected": "Stop", "name": "stop", "area": "office"},
+  {"wave": "rt-withdraw.wav", "expected": "Stop", "name": "withdraw", "area": "office"},
+  {"wave": "rt-wake.wav", "expected": "Ignore", "name": "wake", "area": "office"},
+  {"wave": "rt-paris.wav", "expected": "unmatched", "name": "paris", "area": "office"},
+  {"wave": "rt-on.wav", "expected": "builtin-turn-on", "name": "on", "area": "office"},
+  {"wave": "rt-off.wav", "expected": "builtin-turn-off", "name": "off", "area": "office"},
+  {"wave": "rt-solar.wav", "expected": "unmatched", "name": "solar", "area": "office"},
+  {"wave": "rt-room.wav", "expected": "builtin-state", "name": "room", "area": "office", "target": "sensor.room"},
+  {"wave": "rt-high.wav", "expected": "unmatched", "name": "high", "area": "office"},
+  {"wave": "rt-outside.wav", "expected": "builtin-state", "name": "outside", "area": "office", "target": "sensor.outside"},
+  {"wave": "rt-week.wav", "expected": "unmatched", "name": "week", "area": "office"},
+  {"wave": "rt-river.wav", "expected": "unmatched", "name": "river", "area": "office"},
+  {"wave": "rt-low.wav", "expected": "unmatched", "name": "low", "area": "office", "previous": "What was the highest outdoor temperature yesterday?"},
+  {"wave": "rt-lights.wav", "expected": "unmatched", "name": "lights", "area": "office"},
+  {"wave": "rt-thanks.wav", "expected": "Stop", "name": "thanks", "area": "office"}
+]

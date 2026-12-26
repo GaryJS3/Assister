@@ -16,6 +16,38 @@ namespace Assister.IntegrationTests;
 public sealed class TextRequestTests
 {
     [Fact]
+    public async Task BriefingChoicesAndReadOnlyHouseholdQueriesRunWithoutAModel()
+    {
+        var DirectoryPath = Path.Combine(Path.GetTempPath(), "assister-tests", Guid.NewGuid().ToString());
+        await using var Factory = new TestApplication(DirectoryPath);
+        using var Http = Factory.CreateClient();
+        var Cache = Factory.Services.GetRequiredService<HomeAssistantStateCache>();
+        Cache.Load(JsonSerializer.Deserialize<JsonElement>("""
+            [{"entity_id":"sensor.office","state":"25","attributes":{"friendly_name":"Office","device_class":"temperature","unit_of_measurement":"°C"}},
+             {"entity_id":"light.desk","state":"on","attributes":{"friendly_name":"Desk"}}]
+            """), JsonSerializer.SerializeToElement(new {}), default, default, default);
+        Cache.SetStale(false);
+        async Task<string> Ask(string Words, string Speaker = "office")
+        {
+            var Reply = await (await Http.PostAsJsonAsync("/api/test/message", new UserRequest(Words, Speaker)))
+                .Content.ReadFromJsonAsync<RequestResult>();
+            Assert.Equal("succeeded", Reply!.Outcome);
+            Assert.NotEqual("language-model", Reply.HandledBy);
+            return Reply.Response;
+        }
+        Assert.Contains("Desk", await Ask("What lights are still on?"));
+        Assert.Contains("Today is", await Ask("What's my day looking like?"));
+        await Ask("Remember that I prefer temperatures in Fahrenheit.");
+        await Ask("Keep my morning briefing short.");
+        const string Query = "What is the state of sensor.office?";
+        Assert.Contains("77 degrees Fahrenheit", await Ask(Query));
+        Assert.Contains("25 degrees Celsius", await Ask(Query, "kitchen"));
+        await Ask("Use default temperature units.");
+        Assert.Contains("25 degrees Celsius", await Ask(Query));
+        Assert.Empty(Factory.Fake.Calls);
+    }
+
+    [Fact]
     public async Task DisabledPayloadCaptureRetainsRoutingFlagsWithoutIntermediateTranscripts()
     {
         await using var Factory = new TestApplication(Path.Combine(Path.GetTempPath(), "assister-tests", Guid.NewGuid().ToString()),

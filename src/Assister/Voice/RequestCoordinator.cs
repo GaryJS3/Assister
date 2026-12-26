@@ -14,7 +14,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
     IConfiguration? Configuration = null, IntegrationActionDispatcher? Actions = null, Assister.Satellites.SatelliteManager? Satellites = null,
     DeviceNameRecovery? NameRecovery = null, Assister.Modules.Reminders.ReminderIntentHandler? Reminders = null,
     Assister.Satellites.AnnouncementHandler? Announcements = null,
-    Assister.Interactions.RichNotificationBridge? Rich = null) : IRequestCoordinator
+    Assister.Interactions.RichNotificationBridge? Rich = null, Assister.Modules.Briefings.DailyBriefing? Briefing = null) : IRequestCoordinator
 {
     public Task<RequestResult> ProcessAsync(UserRequest Request, CancellationToken CancellationToken) => ProcessWithHistoryAsync(Request, [], CancellationToken);
 
@@ -28,8 +28,13 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         EntityResolutionResult? Resolution = null;
         var PreviousLevel = DeviceContext is { CanCorrectLevel: true } ? DeviceContext.RecentControl() : null;
         var PreviousRejection = DeviceContext?.LastControlRejection;
+        var TimerChoices = DeviceContext?.TimerChoices;
+        var ReminderTime = DeviceContext?.ReminderTime;
         if (DeviceContext is not null)
         {
+            // Only the next turn can select a displayed timer or supply a missing period.
+            DeviceContext.TimerChoices = null;
+            DeviceContext.ReminderTime = null;
             DeviceContext.CanCorrectLevel = false;
             DeviceContext.LastControlRejection = null;
         }
@@ -70,6 +75,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Satellites is not null && await Satellites.AcknowledgeAsync(Request.SatelliteId, Request.Message, CancellationToken))
             return Result("Acknowledged.", "succeeded", "satellite-acknowledgement");
+        if (Assister.Satellites.AlertDismissal.IsExplicitDismissal(Request.Message))
+            return Result("I could not find a unique ringing alert with that name.", "unavailable", "satellite-acknowledgement");
         if (Announcements is not null && await Announcements.TryHandleResultAsync(Request, DeviceContext, CancellationToken) is { } Announcement)
             return Result(Announcement.Response, Announcement.Outcome, "satellite-announcement");
         if (StopCommands.IsStop(Request.Message))
@@ -77,14 +84,23 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             var Stopped = Satellites is not null && await Satellites.StopAsync(Request.SatelliteId, CancellationToken);
             return Result(Stopped ? "Stopped." : "There is no connected satellite to stop.", Stopped ? "succeeded" : "unavailable", "satellite-stop");
         }
-        if (Reminders is not null && await Reminders.TryHandleAsync(Request, CancellationToken, AllowModelFallback: LanguageModel is not null) is { } ReminderResponse)
+        if (System.Text.RegularExpressions.Regex.IsMatch(Request.Message.Trim(), @"^(?:please )?snooze\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100)))
         {
-            return Result(ReminderResponse, ReminderResponse.Contains('?') || ReminderResponse.StartsWith("Do you mean") || ReminderResponse.StartsWith("Please ") ? "ambiguous" : "succeeded", "reminder");
+            if (!Assister.Satellites.SnoozeCommand.TryParse(Request.Message, out var Duration, out var Target))
+                return Result("Give a snooze duration between one second and 24 hours.", "invalid-request", "satellite-snooze");
+            var Snoozed = Satellites != null && await Satellites.SnoozeAsync(Request.SatelliteId, Duration, CancellationToken, Target);
+            return Snoozed
+                ? Result("Snoozed the alert.", "succeeded", "satellite-snooze")
+                : Result("I could not find a unique ringing alert to snooze.", "unavailable", "satellite-snooze");
         }
-        if (Timers is not null && await Timers.TryHandleAsync(Request, CancellationToken) is { } TimerResponse)
-        {
-            return Result(TimerResponse, "succeeded", "timer");
-        }
+        if (Reminders is not null && await Reminders.TryHandleResultAsync(Request, DeviceContext, CancellationToken,
+            AllowModelFallback: LanguageModel is not null, Previous: ReminderTime) is { } ReminderResponse)
+            return Result(ReminderResponse.Response, ReminderResponse.Outcome, "reminder");
+        if (Timers is not null && await Timers.TryHandleResultAsync(Request, DeviceContext, CancellationToken, TimerChoices) is { } TimerResponse)
+            return Result(TimerResponse.Response, TimerResponse.Outcome, "timer");
+        if (Briefing != null && await Briefing.TryHandleAsync(Request, DateTimeOffset.UtcNow, CancellationToken) is { } Home)
+            return Result(Home.Response, Home.Outcome, "household");
         var VolumeCommand = System.Text.RegularExpressions.Regex.Match(LanguageParser.Normalize(Request.Message),
             @"^(?:(?:set|turn|change) (?:the )?)?volume(?: (?:to|at))? (?<level>-?\d{1,3})(?<percent>\s*(?:percent|%))?$",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -113,8 +129,16 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result(PreviousRejection, "succeeded", "action-receipt");
 
         var Correction = PreviousLevel is null ? null : LevelCorrection(Request.Message, PreviousLevel);
-        var ClassifierText = Correction ?? Request.Message;
-        var CurrentControl = ControlRequest.Parse(ClassifierText, DeviceContext);
+        var (Revision, RevisionFailure) = RevisedBrightness(Request.Message);
+        if (RevisionFailure != null)
+        {
+            if (DeviceContext != null) { DeviceContext.Pending = null; DeviceContext.AwaitingAction = false; }
+            return RevisionFailure == "invalid-request"
+                ? Result("Brightness must be between 0 and 100 percent.", RevisionFailure)
+                : Result("Which lights and final brightness did you mean? Please repeat the full command.", RevisionFailure, "clarification");
+        }
+        var ClassifierText = Revision ?? Correction ?? Request.Message;
+        var CurrentControl = ControlRequest.Parse(ClassifierText, Revision == null ? DeviceContext : null);
         if (CurrentControl is null && DeviceContext is { AwaitingStateQuery: true })
         {
             var Candidates = Cache.Snapshot().Entities.Where(Entity => DeviceContext.References.Any(Reference => Reference.EntityId == Entity.EntityId)).ToArray();
@@ -145,7 +169,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (DeviceContext is { References.Length: > 1 } && CurrentControl is null && LanguageParser.Normalize(Request.Message) is "on" or "off")
             return Result("Which devices should I change? Please name them or say both.", "ambiguous", "clarification");
-        if (Correction is null && CurrentControl is not null && (ControlRequest.IsReference(CurrentControl.Target)
+        if (Correction is null && Revision is null && CurrentControl is not null && (ControlRequest.IsReference(CurrentControl.Target)
             || ControlRequest.Parse(Request.Message) is null))
         {
             var Targets = CurrentControl.Resolve(Cache.Snapshot(), DeviceContext);
@@ -180,6 +204,11 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Decision.Match is not null) { await VoiceFeedback.EmitAsync("intent-match", CancellationToken); }
         if (Decision.Status is "ambiguous" or "invalid-request") { return Result(Decision.Reason, Decision.Status); }
+        if (Revision != null && (Decision.Match?.Definition.Id != IntentCatalog.NativeId(DirectIntentKind.SetBrightness)
+            || Intent is not { Kind: DirectIntentKind.SetBrightness } || CurrentControl is not { Action: "set_brightness" }
+            || Intent.BrightnessPercent != CurrentControl.Brightness || Intent.Target != CurrentControl.Target
+            || Intent.ExplicitArea != CurrentControl.Area))
+            return Result("Please repeat the full command with the lights and final brightness.", "ambiguous", "clarification");
         if (Correction is not null && Intent?.Kind != (PreviousLevel!.Action == "set_brightness"
             ? DirectIntentKind.SetBrightness : DirectIntentKind.SetFanSpeed))
             return Result("Please name the device and setting you want to change.", "ambiguous", "clarification");
@@ -349,6 +378,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                     DeviceContext.LastAttempted = new(CurrentControl.Action, Resolution.Entities.Select(Entity => Entity.EntityId).ToArray(), "unconfirmed", DateTimeOffset.UtcNow, Intent.BrightnessPercent, Intent.SpeedPercent);
                 Response = Actions is null ? await Handler.ExecuteAsync(Intent, Resolution, CancellationToken)
                     : await Actions.ExecuteAsync(Decision.Match!, Resolution, CancellationToken);
+                if (Response.Outcome == "succeeded" && Briefing != null && Intent.Kind is DirectIntentKind.QueryTemperature or DirectIntentKind.QueryState
+                    && Resolution.Entities is [{ IsTemperature: true } Sensor])
+                    Response = Response with { Response = await Briefing.TemperatureAsync(Request.SatelliteId, Sensor, Response.Response, CancellationToken) };
                 Step.Output(new { Response.Response, Response.Outcome });
                 Step.Complete(Response.Outcome);
             }
@@ -380,6 +412,28 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             Logger.LogWarning("Home Assistant request failed ({FailureType}).", Error.GetType().Name);
             return Result("I could not confirm the command completed. Please check the device before trying again.", "failed");
         }
+    }
+
+    // Speech recognition can insert sentence breaks before "I mean". Resolve a
+    // single light target before clause-based authorization can grab the old value.
+    private static (string? Command, string? Failure) RevisedBrightness(string Message)
+    {
+        if (!Message.Contains("mean", StringComparison.OrdinalIgnoreCase)) return default;
+        var Text = IntentClassifier.Normalize(Message);
+        if (!System.Text.RegularExpressions.Regex.IsMatch(Text,
+            @"^(?:set|turn) .*\blights?\b.*(?:%|\bpercent\b).*\bi mean\b",
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking)) return default;
+        var Revision = System.Text.RegularExpressions.Regex.Match(Text,
+            @"^(?<command>(?:set|turn) (?<target>(?:[\p{L}\p{N} '’_-]{1,96} )?lights?(?: in [\p{L}\p{N} '’_-]{1,96})?) (?:to|at) )(?<level>[0-9]{1,3}) ?(?:%|percent)" +
+            @"(?:[,.?!]? i mean,? (?<level>[0-9]{1,3}) ?(?:%|percent))+$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        if (!Revision.Success || System.Text.RegularExpressions.Regex.IsMatch(Revision.Groups["target"].Value,
+            @"\b(?:and|or|then|not|never|if|unless|when|except|instead|don['’]?t|cancel|stop|set|turn|mean|to|at|off|on|fans?|switch(?:es)?)\b",
+            System.Text.RegularExpressions.RegexOptions.NonBacktracking)) return (null, "ambiguous");
+        var Levels = Revision.Groups["level"];
+        if (Levels.Captures.Any(Value => int.Parse(Value.Value, System.Globalization.CultureInfo.InvariantCulture) > 100))
+            return (null, "invalid-request");
+        return (Revision.Groups["command"].Value + Levels.Value + "%", null);
     }
 
     private static string? LevelCorrection(string Message, ControlReceipt Receipt)

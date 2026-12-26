@@ -37,6 +37,11 @@ public static class NativeEchoProbe
             throw new InvalidOperationException("VerifyStop requires the isolated conversation pilot with speech enabled.");
         if (ClockOnly && !Pilot) throw new InvalidOperationException("DeadlineOnly requires the isolated conversation pilot.");
         var Area = Assistant ? Settings["Area"]?.Trim() : null;
+        if (Assistant && Settings["OutputToken"] == Secret)
+            throw new InvalidOperationException("Use a separate output token for the controller connection.");
+        if (Assistant && !string.Equals(Area, "office", StringComparison.OrdinalIgnoreCase) &&
+            (!NativeRoomSettings.Accepted(Settings) || Settings["OutputToken"] is not { Length: >= 32 }))
+            throw new InvalidOperationException("Verify private capture, mute/disconnect, interruption and playback in pilot mode before enabling this room.");
         if (Assistant && (Simulator || ClockOnly || string.IsNullOrEmpty(Area) || Area.Length > 128 || Device.Length > 119))
             throw new InvalidOperationException("Assistant mode needs an area, a valid device ID and no simulator or counter.");
         if (Pilot && (!Confirm || Fixture != null || Seconds is < 1 or > 300 ||
@@ -142,7 +147,9 @@ public static class NativeEchoProbe
                         Seconds, Pilot ? new(new(Settings["PiperHost"] ?? Host!, Settings.GetValue("PiperPort", 10200), 5)) : null,
                         ClockOnly, VerifyStop ? new(new(Host!, Settings.GetValue("StopVerifierPort", 10300), 2)) : null,
                         VoiceDivisor, Settings.GetValue("EarlyRestore", false), Settings.GetValue("EarlyStop", false), Area,
-                        Caps.Contains("leds"), Assistant ? new ToneCatalog(App.Environment, App.Configuration) : null)
+                        Caps.Contains("leds"), Assistant ? new ToneCatalog(App.Environment, App.Configuration) : null,
+                        Assistant && Caps.Contains(OfficeOutput.Feature) ? Settings["OutputToken"] : null, Settings.GetValue("AssisterPort", 8081),
+                        Caps.Contains(OfficeOutput.ListenFeature) && Caps.Contains("leds"))
                     : null;
                 lock (Sync) { Owner = Lifetime; Link = Active; }
                 App.Logger.LogInformation("Native probe control registered");
@@ -216,6 +223,7 @@ public static class NativeEchoProbe
                             finally { CryptographicOperations.ZeroMemory(Pcm); }
                             break;
                     }
+                    Active?.SetAlertReady(Local && Unmuted);
                     if (Local && Unmuted && !Started)
                     {
                         await Send(new { type = "mic_start", lock_mic = false });

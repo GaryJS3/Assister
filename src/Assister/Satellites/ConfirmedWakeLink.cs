@@ -9,12 +9,12 @@ using Assister.Voice;
 namespace Assister.Satellites;
 
 // One authenticated control connection owns at most one data connection and grant.
-internal sealed class ConfirmedWakeLink(
+internal sealed partial class ConfirmedWakeLink(
     string Device, string History, WyomingSpeechToTextProvider Asr,
     Func<object, Task> Send, ILogger Log, CancellationTokenSource Owner, byte[]? Fixture = null, bool Tagged = false,
     IServiceScopeFactory? Pilot = null, int Seconds = 300, WyomingTextToSpeechProvider? Piper = null, bool ClockOnly = false,
     WyomingSpeechToTextProvider? StopVerifier = null, int VoiceDivisor = 10, bool EarlyRestore = false, bool EarlyStop = false,
-    string? AssistantArea = null, bool Ring = false, ToneCatalog? Tones = null)
+    string? AssistantArea = null, bool Ring = false, ToneCatalog? Tones = null, string? OutputToken = null, int ControllerPort = 8081, bool ListenAfterAlert = false)
 {
     public const string Feature = "assister_confirm_v1";
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
@@ -105,6 +105,7 @@ internal sealed class ConfirmedWakeLink(
             Attached = Socket;
         }
         Log.LogInformation("Confirmed wake data link ready");
+        if (OutputToken is { Length: >= 32 }) _ = ConnectOutputAsync(OutputToken, Token);
         var Frame = new byte[7 + FrameBytes];
         try
         {
@@ -123,12 +124,17 @@ internal sealed class ConfirmedWakeLink(
                 var Session = BinaryPrimitives.ReadUInt32BigEndian(Frame.AsSpan(1));
                 lock (Sync)
                 {
+                    if (Session != 0 && Session == Retired) continue;
+                    if (Acknowledgement is { } Window && Window.Session == Session)
+                    {
+                        Window.Append(Frame);
+                        continue;
+                    }
                     if (Live != null)
                     {
                         if (!Live.Accept(new(Session, BinaryPrimitives.ReadUInt16BigEndian(Frame.AsSpan(5)), new(Frame.AsMemory(7), 16000, 2, 1)))) return;
                         continue;
                     }
-                    if (Session != 0 && Session == Retired) continue; // in flight at close
                     if (Current == null || Session != Current.Session) return;
                     Current.Append(Frame);
                 }
@@ -150,7 +156,10 @@ internal sealed class ConfirmedWakeLink(
     public void Revoke(uint? Session = null)
     {
         lock (Sync)
+        {
             if (Session == null || Current?.Session == Session || Live?.CurrentGrant == Session) Current?.Cancel.Cancel();
+            if (Session == null || Acknowledgement?.Session == Session) Acknowledgement?.Cancel.Cancel();
+        }
     }
 
     private void AbortLink()
@@ -163,10 +172,11 @@ internal sealed class ConfirmedWakeLink(
     {
         lock (Sync)
         {
-            if (Attached == null || Current != null || Elapsed >= 1500 || Owner.IsCancellationRequested) return null;
+            if (Attached == null || Current != null || Player != null || Acknowledgement != null || Elapsed >= 1500 || Owner.IsCancellationRequested) return null;
             Current = new Capture(Candidate, Fixture != null);
             if (Pilot != null)
             {
+                ReportAvailability();
                 var Duration = TimeSpan.FromSeconds(Seconds);
                 var Turn = Current;
                 Player = new(Attached, Send, () => Live?.Remaining ?? Duration - Turn.Clock.Elapsed, AbortLink, VoiceDivisor, Log,
@@ -201,6 +211,7 @@ internal sealed class ConfirmedWakeLink(
                 Current = null;
                 Player = null;
                 Live = null;
+                ReportAvailability();
             }
             Turn.Cancel.Dispose();
         }

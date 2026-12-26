@@ -9,6 +9,16 @@ using Microsoft.Extensions.Configuration;
 
 // Offline orchestration benchmark: actual VoicePipeline, deterministic simulated providers.
 // Does not connect to Home Assistant, inference servers or physical audio devices.
+if (args.FirstOrDefault() == "--commands")
+{
+    Environment.ExitCode = await CommandReplay.RunAsync(args);
+    return;
+}
+if (args.FirstOrDefault() == "--diagnostics")
+{
+    await DiagnosticBenchmark.RunAsync();
+    return;
+}
 if (args.FirstOrDefault() == "--endpoint-eval")
 {
     await EndpointBenchmark.RunAsync(args);

@@ -3,4 +3,5 @@
 **/obj
 .env*
 data
+**/data
 tests

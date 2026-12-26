@@ -38,8 +38,7 @@ public sealed class SatelliteNotificationService(NotificationStore Notifications
 
         async Task DeliverAsync(string Id)
         {
-            // Never replace an outstanding alarm/acknowledgement with another notification.
-            if (Satellites.IsBusy(Id) || Satellites.PendingAnnouncementIds.Contains(Id)) return;
+            if (Satellites.IsBusy(Id)) return;
             var Item = Notifications.PendingForSatellite(Id).FirstOrDefault();
             if (Item is null) return;
             try

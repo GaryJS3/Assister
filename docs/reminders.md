@@ -9,8 +9,8 @@ Supported native reminder phrases use the shared voice/text coordinator without 
 - "Cancel reminder take my vitamin"
 
 Daily and weekly reminders recur until cancelled. A bare weekday means every week.
-Night/evening imply PM; morning implies AM. Other ambiguous 12-hour times require
-the user to repeat the complete request with AM/PM. Follow-up slot filling is not implemented.
+Night and evening imply PM. Morning implies AM. For other ambiguous 12-hour times
+the coordinator accepts AM or PM in the next turn of the same conversation.
 Cancellation matches the complete reminder text or the ID shown by listing; ambiguous names
 require the ID. Management is scoped to the originating satellite, with at most 100 active reminders.
 
@@ -24,20 +24,19 @@ Missed occurrences coalesce into one announcement, then advance to the next futu
 Delivery is at least once: a crash after playback but before the database update may repeat it.
 Cancellation prevents future scheduling but cannot retract playback already underway.
 
-Future increments: one-time/relative reminders, snooze and acknowledgement, pause/resume,
-explicit delivery selection (all-satellite announcement, notifications),
-and recorded-command replay. Broadcast needs per-target delivery tracking to avoid repeating
-successful targets when another target is offline. Recorded commands should use the shared
-request coordinator with explicit stored authorization and execution receipts.
-External calendar synchronization is deferred; it should be an adapter over schedules rather
-than replacing local reminder storage.
+See [Office delivery and acknowledgement](office-assistant.md#reminders-timers-and-announcements) for the dedicated Echo. One-time and relative reminders are supported, including “Remind me in ten minutes to stretch”.
+
+See [schedule commands](schedule-commands.md) for snooze, pause, resume, timer adjustments
+and follow-up questions. See [Google Calendar](google-calendars.md) for calendar subscriptions.
+Executing recorded commands on a schedule remains future work.
 
 ## Dashboard management
 
 Open Reminders in the shared navigation (/reminders.html) to view active reminders across
-all satellites, add new ones, edit their message/schedule/target/time zone, or remove them.
+all satellites, add new ones, edit their message/schedule/target/time zone, pause, resume or remove them.
 Registered satellites are suggested; a manual satellite ID also works. The page uses
-GET/POST /api/reminders and PUT/DELETE /api/reminders/{id}. GET supports an offset for
+GET/POST /api/reminders, PUT/DELETE /api/reminders/{id} and POST /api/reminders/{id}/pause
+or /resume. GET reports paused and resumeAt and supports an offset for
 100-item pages. Removal cancels the stored reminder rather than deleting its history.
 Message-only edits preserve the next due time; schedule edits compute a new future occurrence.
 
@@ -171,4 +170,4 @@ ESPHome bridge and EchoMuse container IDs were unchanged.
 
 The reminder editor's **Announce on** selector starts with **All satellites**, followed by individual satellite names. Edit an existing reminder, choose its destination, and save; changing only its destination preserves the next scheduled time. The API represents all satellites as `satelliteId: "all"`. AI reminder create/edit tools accept `all_satellites: true`; omitting it on edit preserves the existing destination.
 
-Each broadcast occurrence snapshots enabled registered satellites. Busy or offline destinations wait for retry, while successful destinations are recorded in SQLite and are not repeated on subsequent ticks or after a restart. The recurrence advances atomically when recipients are queued, so an offline satellite cannot block later occurrences. Undelivered recipients remain in the SQLite retry ledger until acknowledged or superseded by the next occurrence. Acknowledging or clearing the occurrence on one satellite dismisses it on all recipients, including queued offline recipients. Unrelated announcements and the recurring reminder schedule remain intact. An unacknowledged broadcast repeats every ten minutes on delivered speakers; the next scheduled occurrence replaces the previous one. In-memory repeating playback does not survive a server restart, although uncompleted initial deliveries remain queued. Delivery remains at least once if the process stops between playback completion and recording that completion.
+Each broadcast occurrence snapshots enabled registered satellites. Busy or offline destinations wait for retry, while successful destinations are recorded in SQLite and are not repeated on subsequent ticks or after a restart. The recurrence advances atomically when recipients are queued, so an offline satellite cannot block later occurrences. Undelivered recipients remain in the SQLite retry ledger until acknowledged or superseded by the next occurrence. Acknowledging or clearing the occurrence on one satellite dismisses it on all recipients, including queued offline recipients. Unrelated announcements and the recurring reminder schedule remain intact. An unacknowledged broadcast repeats every ten minutes on delivered speakers; the next scheduled occurrence replaces the previous one. Repeat deadlines and uncompleted first deliveries survive a server restart. See [restart recovery](announcement-importance.md#restart-recovery). Delivery remains at least once if the process stops between playback completion and recording that completion.

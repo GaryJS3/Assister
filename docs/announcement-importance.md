@@ -13,23 +13,49 @@ The satellite Playback panel and `satellite_announce` tool accept the same level
 Direct commands use a level after the verb, for example `announce alarm to Kitchen: Check the oven`.
 The destination picker and deferred delivery preserve the importance.
 Expired timers default to `alarm`. Reminders, including all-satellite broadcasts,
-default to `acknowledge`. Their repeat-until-dismissed state remains memory-only.
+default to `acknowledge`. Each repeating occurrence keeps a durable deadline per speaker.
 
-Acknowledgements match whole words anywhere in the transcript: acknowledge, acknowledged,
-stop, cancel, heard, dismiss, dismissed, got it, understood. An acknowledgement dismisses
-the outstanding alert on the receiving satellite. The Stop endpoint also dismisses it.
-One repeating alert is allowed per satellite; another repeating alert fails until the first
-is dismissed. Other notify announcements may still play between repetitions.
-Alerts are held in memory and do not survive service restarts. A busy/disconnected satellite
-is retried when available; delivery errors retry after 10 seconds.
+Short replies include “acknowledge”, “stop”, “heard you”, “thank you”, “got it” and “understood”.
+A named command such as “dismiss the pasta timer” or “dismiss reminder take my vitamins”
+requires a unique match on the same speaker. Names come from the timer or reminder record.
+Matching ignores punctuation and capitalization. A generic acknowledgement dismisses
+the currently playing or most recently played repeating alert on the receiving satellite.
+The Stop endpoint also dismisses that occurrence. Each alert has its own repeat deadline.
+An unacknowledged reminder does not block a timer or another reminder. Playback remains
+serial per speaker. Overdue repeats run in deadline order, with alarms first on ties.
+Dismissing a broadcast clears only that occurrence across its recipients.
+“Snooze that for ten minutes” changes the repeat deadline on the current speaker.
+“Snooze the pasta timer for two minutes” picks a unique named alert. Other speakers
+keep their deadlines. Snooze leaves future scheduled occurrences unchanged.
+
+## Restart recovery
+
+The controller stores pending alarms and acknowledgement alerts in the `PendingAlerts`
+table of `assister.db`. Rows contain the spoken text, alert name and type, delivery
+identifiers, and next UTC deadline. The controller restores them before running the
+schedulers. It opens a new listening window only after a new playback. The table
+contains no microphone audio, playback session, or listening grant.
+
+After a successful initial playback the controller saves the repeat and advances
+the timer, single reminder, or broadcast recipient in one transaction. Dismissing
+a broadcast deletes all its repeats and closes its offline retries in one transaction.
+The next scheduled occurrence replaces the previous one. A crash before the first
+transaction commits can still cause another playback. The existing in-memory
+queue for deferred ad hoc announcements does not survive a restart.
+
+An overdue repeat waits until the speaker is available. Delivery errors retry after
+ten seconds. Acknowledgement or Stop removes the stored occurrence. Group notification
+resolution removes that notification's repeat from the affected speaker.
+The controller cannot recover alerts that were already ringing only in memory when
+upgrading from an older build.
 
 ## Microphone integration
 
 `IAcknowledgementListener` is the provider contract for opening the microphone after an
 announcement. It must initiate a voice activation with no wake word, stop microphone input
 at the requested deadline, and permit another activation within the remaining window after
-unrelated speech. Assister accepts only acknowledgement transcripts during that window;
-unrelated speech cannot invoke the coordinator, tools, or home controls. Explicit wake-word
+unrelated speech. Assister accepts only acknowledgements and snooze requests during that window.
+Unrelated speech cannot invoke the coordinator, tools, or home controls. Explicit wake-word
 activations can still issue normal commands or acknowledgements.
 
 EchoMuse implements this contract when its controller advertises `acknowledgementListening`

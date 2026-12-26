@@ -17,6 +17,36 @@ namespace Assister.Tests;
 
 public sealed class GoogleCalendarTests : IDisposable
 {
+    [Fact]
+    public async Task BriefingUsesOnlyCalendarsEnabledForTheRequestingSpeaker()
+    {
+        var Calendars = Store();
+        var Account = Calendars.Add("Home", Credential());
+        var Now = DateTimeOffset.Parse("2026-12-25T08:00:00-05:00");
+        var Calendar = new CalendarSubscription("shared", "Shared", true, Announce: true, SatelliteIds: ["office"]);
+        Calendars.Update(Account.Id, Row => Row with { Calendars = [Calendar] });
+        var Google = new FakeGoogle { EventStart = Now.AddHours(2) };
+        var Client = new GoogleCalendarClient(Calendars, new Factory(Google));
+        await using var Db = new AssisterDbContext(new DbContextOptionsBuilder<AssisterDbContext>()
+            .UseSqlite("Data Source=:memory:").Options);
+        await Db.Database.OpenConnectionAsync();
+        await Db.Database.MigrateAsync();
+        var Config = new ConfigurationBuilder().Build();
+        var Cache = new Assister.Modules.HomeAssistant.HomeAssistantStateCache();
+        var Service = new Assister.Modules.Briefings.DailyBriefing(new(Db), new(Cache, null!, Config), null!, Cache, Calendars, Client,
+            new(Config), Config, Microsoft.Extensions.Logging.Abstractions.NullLogger<Assister.Modules.Briefings.DailyBriefing>.Instance);
+        async Task<string> Ask(string Id) => (await Service.BuildAsync(new("daily briefing", Id), Now, default)).Response;
+        Assert.DoesNotContain("Dentist", await Ask("bedroom"));
+        Assert.Equal(0, Google.AuthCalls);
+        Assert.Contains("At 10 in the morning, Dentist.", await Ask("office"));
+        Google.EventStatus = "cancelled";
+        Assert.DoesNotContain("Dentist", await Ask("office"));
+        Google.Oversized = true;
+        Assert.Contains("couldn't verify calendar", await Ask("office"));
+        Calendars.Update(Account.Id, Row => Row with { Calendars = [Calendar with { Announce = false }] });
+        Assert.DoesNotContain("calendar", await Ask("office"));
+    }
+
     [Theory]
     [InlineData("accessNotConfigured", "Enable the Google Calendar API")]
     [InlineData("SERVICE_DISABLED", "Enable the Google Calendar API")]

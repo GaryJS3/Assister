@@ -49,6 +49,7 @@ public sealed class IntentClassifier : IIntentEngine
     public IntentMatch? Classify(string Message)
     {
         var Text = Normalize(Message);
+        if (TryDirectionalLightLevel(Text, out var Level)) return Level;
 
         // Keep the target fixed and use only the last explicit percentage correction.
         var Revision = Pattern(Text, @"^(?<command>(?:set|turn) (?:.+? )?lights?(?: in [\w '’-]+)? (?:to|at) )\d{1,3}\s*(?:%|percent)(?:,? i mean,? (?<level>\d{1,3})\s*(?:%|percent))+$");
@@ -136,6 +137,29 @@ public sealed class IntentClassifier : IIntentEngine
             return null;
         }
         return Slots(DirectIntentKind.QueryState, StateTarget);
+    }
+
+    // A recognized but malformed form must not reach the generic power/percentage
+    // rules. In particular, "down" isn't part of a light's name, and "by" is relative.
+    internal static bool TryDirectionalLightLevel(string Text, out IntentMatch? Level)
+    {
+        Level = null;
+        if (Text.StartsWith("dim ", StringComparison.Ordinal))
+        {
+            // Keep free-form device names and multi-target lists on their existing path.
+            if (!Pattern(Text, @"^dim (?:(?:the|my|our) )?(?:(?:[\p{L}'’-]+ ){1,4}room )?lights? (?:to\b|by\b|[0-9])|\blights? by\b").Success)
+                return false;
+        }
+        else if (!Text.StartsWith("turn ", StringComparison.Ordinal) || !Pattern(Text, @"\blights? down\b").Success)
+            return false;
+
+        var Command = Pattern(Text, @"^(?:dim (?<target>(?:[\p{L}'’-]+ ){0,6}lights?)|turn (?<target>(?:[\p{L}'’-]+ ){0,6}lights?) down) to (?<percent>-?[0-9]{1,9})\s*(?:%|percent)$");
+        if (!Command.Success) return true;
+        var Target = Command.Groups["target"].Value;
+        if (Pattern(Target, @"\b(?:turn|set|dim|switch|and|or|then|not|never|if|unless|when|on|off|down|up|by|to|except|without|instead)\b").Success)
+            return true;
+        Level = Slots(DirectIntentKind.SetBrightness, Target, int.Parse(Command.Groups["percent"].Value));
+        return true;
     }
 
     public static string Normalize(string Message)

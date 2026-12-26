@@ -356,6 +356,64 @@ public sealed class AnnouncementTests
         }
         return (Manager, Kitchen, Office);
     }
+    [Fact]
+    public async Task BroadcastAndNotificationCancellationPreserveBothTimersOnSameSpeaker()
+    {
+        var (Manager, _, _) = Setup();
+        var Broadcast = new SatelliteManager.AnnouncementBroadcast();
+        var Notice = Guid.NewGuid();
+        foreach (var Id in new[] { "office", "kitchen" })
+            Assert.True(await Manager.AnnounceAsync(Id, "Reminder", new Speech(), default,
+                Importance: AnnouncementImportance.Acknowledge, Broadcast: Broadcast));
+        Assert.True(await Manager.AnnounceAsync("office", "Notice", new Speech(), default,
+            Importance: AnnouncementImportance.Acknowledge, NotificationId: Notice));
+        for (var Index = 0; Index < 2; Index++)
+            Assert.True(await Manager.AnnounceAsync("office", "Timer", new Speech(), default, Importance: AnnouncementImportance.Alarm));
+        Assert.True(await Manager.AcknowledgeAsync("kitchen", "dismiss", default));
+        await Manager.StopNotificationAsync("office", Notice, default);
+        Assert.Equal(new[] { "office" }, Manager.PendingAnnouncementIds);
+        Assert.Equal(2, await Manager.AcknowledgePendingAsync(default));
+        Assert.Empty(Manager.PendingAnnouncementIds);
+    }
+
+    [Theory]
+    [InlineData("Acknowledge.")]
+    [InlineData("Thanks.")]
+    [InlineData("Thank you!")]
+    [InlineData("Heard you.")]
+    [InlineData("Stop.")]
+    [InlineData("I heard you.")]
+    public async Task ShortAcknowledgementsOnlyApplyToTheCurrentWindow(string Text)
+    {
+        var (Manager, _, Office) = Setup();
+        foreach (var Name in new[] { "pasta", "eggs" })
+            await Manager.AnnounceAsync("office", Name, new Speech(), default,
+                Importance: AnnouncementImportance.Alarm, Target: new("timer", Name));
+        var Sessions = Office.Events.Where(Event => Event.Type == "announcement").Select(Event => Event.SessionId).ToArray();
+        Assert.False(await Manager.AcknowledgeAsync("office", Text, default, Sessions[0]));
+        Assert.True(await Manager.AcknowledgeAsync("office", Text, default, Sessions[1]));
+        Assert.False(await Manager.AcknowledgeAsync("office", Text, default, Sessions[1]));
+        Assert.True(await Manager.AcknowledgeAsync("office", "dismiss the pasta timer", default));
+    }
+
+    [Fact]
+    public async Task NamedDismissalUsesTheWholeNameAndTypeAndNeverFallsBackToTheLatest()
+    {
+        var (Manager, _, _) = Setup();
+        foreach (var Target in new AlertTarget[] { new("timer", "green tea"), new("reminder", "Green Tea"),
+            new("timer", "rice"), new("timer", "rice"), new("reminder", "take my vitamins") })
+            await Manager.AnnounceAsync("office", Target.Name, new Speech(), default,
+                Importance: AnnouncementImportance.Acknowledge, Target: Target);
+        Assert.False(await Manager.AcknowledgeAsync("office", "dismiss green tea", default));
+        Assert.False(await Manager.AcknowledgeAsync("office", "dismiss tea timer", default));
+        Assert.False(await Manager.AcknowledgeAsync("office", "stop the rice timer", default));
+        Assert.False(await Manager.AcknowledgeAsync("office", "do not stop the green tea timer", default));
+        Assert.True(await Manager.AcknowledgeAsync("office", "Please dismiss the green tea timer.", default));
+        Assert.True(await Manager.AcknowledgeAsync("office", "dismiss reminder green tea", default));
+        Assert.True(await Manager.AcknowledgeAsync("office", "dismiss the reminder to take my vitamins", default));
+        Assert.Equal(2, await Manager.AcknowledgePendingAsync(default));
+    }
+
     private sealed class Speech : ITextToSpeechProvider
     {
         public async IAsyncEnumerable<AudioChunk> SynthesizeAsync(string Text, TextToSpeechOptions Options,

@@ -89,14 +89,19 @@ public sealed class LiveAnswer(LiveReply Reply, ILiveVoiceEndpoint Output, IText
                     await EnqueueAsync(Text, Speech);
             }
             RequestResult Result;
-            if (Coordinator is ILiveAssistantCoordinator && Output is ILiveFeedback Feedback)
+            if (Coordinator is ILiveAssistantCoordinator Assistant)
             {
-                // The Office controller returns a complete approved result. Select
-                // feedback before the first phrase can reach the synthesis worker.
-                Result = await Coordinator.ProcessAsync(Request, Work);
-                if (!Speech.IsCancellationRequested)
+                // A success tone requires a final outcome. Never prefix early prose
+                // with a speculative confirmation or repeat it when the result arrives.
+                var Early = false;
+                Result = await Assistant.ProcessLiveAsync(Request, (Text, Token) =>
                 {
-                    Cue = Feedback.ResponseCue(Reply, Result);
+                    Early = true;
+                    return AppendAsync(Text, Token);
+                }, Work);
+                if (!Early && !Speech.IsCancellationRequested)
+                {
+                    if (Output is ILiveFeedback Feedback) Cue = Feedback.ResponseCue(Reply, Result);
                     await AppendAsync(Result.SpokenResponse ?? VoiceFormatter.Format(Result.Response), Work);
                 }
             }

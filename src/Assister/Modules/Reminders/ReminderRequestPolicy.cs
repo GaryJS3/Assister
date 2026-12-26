@@ -28,14 +28,9 @@ public static class ReminderRequestPolicy
     // A relative duration is computed from request arrival, never the model's rounded clock.
     public static DateTimeOffset? Relative(string Text, DateTimeOffset Now)
     {
-        var Found = Match(Text, @"\bin (?<amount>\d{1,6}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty) (?<unit>seconds?|minutes?|hours?|days?)(?=\s+to\b|[.!?]?$)");
+        var Found = Match(Text, @"\bin (?<amount>" + SpokenNumber.Pattern + @") (?<unit>seconds?|minutes?|hours?|days?)(?=\s+to\b|[.!?]?$)");
         if (!Found.Success) return null;
-        var Amount = Found.Groups["amount"].Value.ToLowerInvariant();
-        var Words = new Dictionary<string, int> { ["a"] = 1, ["an"] = 1, ["one"] = 1, ["two"] = 2, ["three"] = 3,
-            ["four"] = 4, ["five"] = 5, ["six"] = 6, ["seven"] = 7, ["eight"] = 8, ["nine"] = 9, ["ten"] = 10,
-            ["fifteen"] = 15, ["twenty"] = 20, ["thirty"] = 30, ["sixty"] = 60 };
-        var Count = Words.TryGetValue(Amount, out var Value) ? Value : int.Parse(Amount, CultureInfo.InvariantCulture);
-        var Seconds = Count * (Found.Groups["unit"].Value.ToLowerInvariant()[0] switch { 'd' => 86400L, 'h' => 3600L, 'm' => 60L, _ => 1L });
+        var Seconds = SpokenNumber.Seconds(Found.Groups["amount"].Value, Found.Groups["unit"].Value);
         if (Seconds is <= 0 or > 31536000) return null;
         return Now.AddSeconds(Seconds);
     }

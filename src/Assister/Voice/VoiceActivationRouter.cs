@@ -34,6 +34,24 @@ public sealed class VoicePipelinePolicy(AssisterDbContext Database, IConfigurati
     // No production transport has negotiated duplex capture and independent flush yet.
     public const string Compatibility = "RealTime unavailable. Current transports only support TurnBased.";
 
+    public object Readiness(string Id)
+    {
+        var State = Manager.State(Id);
+        Manager.TryGet(Id, out var Connection);
+        var Dedicated = Connection is OfficeOutput;
+        var Evidence = (Connection as ILiveVoiceSatellite)?.Endpoint.Capabilities;
+        var Reason = Connection is null ? "Device offline." :
+            Dedicated ? "Dedicated host owns voice. This link is for announcements." :
+            Evidence is null ? "No negotiated duplex transport on this connection." : Evidence.GetIncompatibility();
+        return new
+        {
+            State.ConnectionState, State.FirmwareVersion, State.Capabilities.StreamingVoicePlayback,
+            Dedicated, ManagedTransportReady = Reason is null, Reason,
+            Evidence?.SessionProtocolNegotiated, Evidence?.IndependentAudio, Evidence?.PlaybackGenerationFencing,
+            Evidence?.PrivateMicrophoneActive, HasGrant = Evidence?.RemainingDeviceGrant > TimeSpan.Zero
+        };
+    }
+
     public async Task<FollowUpWindows> WindowsAsync(string Id, CancellationToken Token)
     {
         var Json = await Database.FollowUpPreferences.Where(Row => Row.Id == Id)
@@ -116,6 +134,7 @@ public static class PipelineSettingsEndpoints
     public static void MapPipelineSettings(this WebApplication App)
     {
         var Group = App.MapGroup("/api/settings/voice-pipeline");
+        Group.MapGet("/readiness", (VoicePipelinePolicy Policy, string satelliteId) => Policy.Readiness(satelliteId));
         Group.MapGet("/follow-up", (VoicePipelinePolicy Policy, string satelliteId, CancellationToken Token) =>
             Policy.WindowsAsync(satelliteId, Token));
         Group.MapPut("/follow-up", (HttpContext Http, VoicePipelinePolicy Policy, FollowUpWindows Windows,

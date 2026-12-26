@@ -43,7 +43,7 @@ public sealed class LiveVoiceSession
     private sealed record PreviewResult(PreviewCheck Check, PreviewKind Kind) : Signal;
     private PreviewCheck? PendingPreview;
     private PreviewKind Candidate;
-    private sealed record Ended(LiveReply Key, PlaybackReceipt? Receipt) : Signal;
+    private sealed record Ended(LiveReply Key, PlaybackReceipt? Receipt, RequestResult? Result) : Signal;
     private sealed record Failure(uint Session) : Signal;
     private sealed record Attempt(LiveReply Key, LiveAnswer Answer, CancellationTokenSource Work,
         CancellationTokenSource Synthesis, CancellationTokenSource Playback);
@@ -63,6 +63,7 @@ public sealed class LiveVoiceSession
     private TimeSpan EchoUntil;
     private string[]? Saved;
     private Guid? Context;
+    private Task PendingPlayback = Task.CompletedTask;
     private LiveFollowUp? LastReply;
     private bool AwaitingRequest = true;
     private Guid ListeningRun;
@@ -445,8 +446,8 @@ public sealed class LiveVoiceSession
         }
         if (Speaking is { } Old)
         {
-            Old.Synthesis.Cancel();
             Old.Playback.Cancel();
+            Old.Synthesis.Cancel();
             if (Intent != LiveIntent.Silence) Old.Work.Cancel();
             var Stopped = await Output.CancelAsync(Old.Key, Token);
             Recent = Old.Answer;
@@ -522,14 +523,16 @@ public sealed class LiveVoiceSession
                 VoiceTrace = Source == null ? null : new(VoiceSessionId, Key.Session, Key.Id, Source.Recognition.Text,
                     Source.Text, Request, Source.Recognition.Language, Source.RecognitionMilliseconds, Decision)
             };
-        _ = Task.Run(() => ProcessAsync(Attempt, Input, Replay, Token));
+        var PreviousPlayback = PendingPlayback;
+        _ = Task.Run(() => ProcessAsync(Attempt, Input, Replay, PreviousPlayback, Token));
 
         CancellationTokenSource NewToken() => CancellationTokenSource.CreateLinkedTokenSource(Token);
     }
 
-    private async Task ProcessAsync(Attempt Attempt, UserRequest? Request, string[]? Replay, CancellationToken Life)
+    private async Task ProcessAsync(Attempt Attempt, UserRequest? Request, string[]? Replay, Task PreviousPlayback, CancellationToken Life)
     {
         PlaybackReceipt? Receipt = null;
+        RequestResult? Result = null;
         try
         {
             var Speech = Attempt.Synthesis.Token;
@@ -543,6 +546,9 @@ public sealed class LiveVoiceSession
             }
             finally
             {
+                // A broken speaker must not wait on a stalled HTTP response before
+                // releasing the device. Deliberate "stop talking" leaves work alive.
+                if (Receipt == null && !Attempt.Playback.IsCancellationRequested) Attempt.Work.Cancel();
                 Attempt.Synthesis.Cancel();
                 await Producer;
             }
@@ -554,7 +560,8 @@ public sealed class LiveVoiceSession
                 if (AssistantArea != null)
                 {
                     var Assistant = Scope.ServiceProvider.GetRequiredService<ILiveAssistantCoordinator>();
-                    var Result = await Attempt.Answer.GenerateAsync(Assistant, Request!, Attempt.Work.Token, Speech);
+                    if (Request!.ConversationId != null) await PreviousPlayback.WaitAsync(Attempt.Work.Token);
+                    Result = await Attempt.Answer.GenerateAsync(Assistant, Request, Attempt.Work.Token, Speech);
                     await NotifyAsync(new Routed(Attempt.Key, Request!, Result), Life);
                     return;
                 }
@@ -576,7 +583,7 @@ public sealed class LiveVoiceSession
         finally
         {
             if (!Life.IsCancellationRequested)
-                await NotifyAsync(new Ended(Attempt.Key, Receipt), Life);
+                await NotifyAsync(new Ended(Attempt.Key, Receipt, Result), Life);
         }
     }
 
@@ -591,6 +598,11 @@ public sealed class LiveVoiceSession
         var Previous = Rules.Session;
         TimeSpan? Window = LastReply is null ? null : TimeSpan.FromSeconds(LastReply.Seconds);
         if (!Rules.Complete(Done.Receipt, Clock.Elapsed, NewSession(), Window)) { Rules.Close(); return; }
+        // Rules accepted the terminal receipt for the active generation. Replay,
+        // prompts, cues and cancelled work never carry an originating controller result.
+        if (Done.Result is { ConversationId: { } Conversation, RunId: var Run } && Run != Guid.Empty &&
+            Done.Receipt.PlayedSamples > 0)
+            PendingPlayback = ReportPlaybackAsync(Conversation, Run);
         Log.LogInformation("Live reply={Reply} played={Samples} gaps={Gaps} phase={Phase}",
             Done.Key.Id, Done.Receipt.PlayedSamples, Done.Receipt.Gaps, Rules.Phase);
         switch (Rules.Phase)
@@ -632,6 +644,20 @@ public sealed class LiveVoiceSession
             _ = ReportAsync(ListeningRun, new(VoiceSessionId, ListeningEvents.ToArray()));
         ListeningRun = Guid.Empty;
         ListeningEvents.Clear();
+    }
+
+    private async Task ReportPlaybackAsync(Guid Conversation, Guid Run)
+    {
+        try
+        {
+            await using var Scope = Scopes.CreateAsyncScope();
+            await Scope.ServiceProvider.GetRequiredService<ILiveAssistantCoordinator>()
+                .ReportPlaybackAsync(Conversation, Run, "echomuse-" + Device);
+        }
+        catch (Exception Error)
+        {
+            Log.LogWarning("Live playback receipt unavailable run={Run} kind={Kind}", Run, Error.GetType().Name);
+        }
     }
 
     private async Task ReportAsync(Guid Run, ListeningReport Report)

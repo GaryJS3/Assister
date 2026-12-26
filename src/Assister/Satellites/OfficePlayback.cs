@@ -9,7 +9,7 @@ namespace Assister.Satellites;
 // One writer per reply. The next reply cannot start until a terminal device
 // report and the previous writer's exit. Control never waits for queue space.
 internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, Func<TimeSpan> Remaining,
-    Action Abort, int VoiceDivisor = 1, ILogger? Log = null, OfficeRing? Ring = null, ToneCatalog? Tones = null)
+    Action Abort, int VoiceDivisor = 1, ILogger? Log = null, OfficeRing? Ring = null, ToneCatalog? Tones = null, bool Alert = false)
     : ILiveVoiceEndpoint, ILiveFeedback
 {
     public const string Feature = "assister_duplex_v1";
@@ -97,12 +97,13 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         var Tx = new Transmission(Reply);
         lock (Sync)
         {
-            if (Current is { } Previous && !Previous.Terminal.Task.IsCompleted || Reply.Id <= High || Reply.Session == 0)
+            if (Current is { } Previous && (!Previous.Terminal.Task.IsCompleted || Writer.CurrentCount == 0) ||
+                Reply.Id <= High || Reply.Session == 0)
                 throw new InvalidOperationException("Invalid reply start.");
             High = Reply.Id;
             Current = Tx;
         }
-        await Send(new { type = "reply_start", session = Reply.Session, reply = Reply.Id, rate = OutputRate, prompt = Prompt });
+        await Send(new { type = Alert ? "alert_start" : "reply_start", session = Reply.Session, reply = Reply.Id, rate = OutputRate, prompt = Prompt });
         await Acknowledge(Tx.Ready.Task, Token);
         if (Prompt) Ring?.Renew();
         if (!Wake) Ring?.Show(OfficeLight.Thinking);
@@ -172,7 +173,8 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
 
     public AudioChunk? ResponseCue(LiveReply Reply, RequestResult Result)
     {
-        var Error = Result.Outcome is "failed" or "error" or "unavailable" or "denied" or "rejected";
+        var Error = Result.Outcome is "failed" or "error" or "unavailable" or "denied" or "rejected" or "invalid-request"
+            or "accepted-unconfirmed" or "unmatched";
         lock (Sync)
         {
             if (Current is not { } Tx || Tx.Reply != Reply || Tx.Cancelled) return null;
@@ -272,6 +274,14 @@ internal sealed class OfficePlayback(WebSocket Socket, Func<object, Task> Send, 
         Tx.Cancelled = true;
         await Send(new { type = "reply_cancel", session = Reply.Session, reply = Reply.Id });
         await Acknowledge(Tx.Terminal.Task, Token);
+        // Control and audio travel on separate sockets. The cancel receipt can
+        // overtake the last binary send. Fence that send before the next start.
+        if (!await Writer.WaitAsync(Timeout, Token))
+        {
+            Abort();
+            throw new TimeoutException("Office audio writer did not stop.");
+        }
+        Writer.Release();
         return await Tx.Terminal.Task;
     }
 

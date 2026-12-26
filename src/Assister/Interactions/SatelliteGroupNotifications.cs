@@ -89,6 +89,32 @@ public sealed partial class NotificationStore
         }
     }
 
+    // A process can stop after recording the repeat in assister.db but before
+    // marking the initial delivery in notifications.db. Reconcile both before
+    // the repeat worker starts, checking membership and expiry at restart.
+    internal bool RestoreSatelliteDelivery(Guid Id, string Satellite)
+    {
+        lock (Gate)
+        {
+            using var Query = Command("""
+                SELECT n.Payload, g.GroupsJson FROM Notifications n
+                JOIN SatelliteDeviceGroups g ON g.Owner=n.Owner AND g.SatelliteId=$p1
+                LEFT JOIN SatelliteNotificationDeliveries d ON d.NotificationId=n.Id AND d.SatelliteId=$p1
+                WHERE n.Id=$p0 AND COALESCE(d.Resolved,0)=0
+                """, Id.ToString(), Satellite);
+            using (var Reader = Query.ExecuteReader())
+            {
+                if (!Reader.Read()) return false;
+                var Item = Read(Reader.GetString(0));
+                var Groups = JsonSerializer.Deserialize<string[]>(Reader.GetString(1), Json) ?? [];
+                if (Item.Status != "active" || Item.ExpiresAt <= Clock.GetUtcNow() ||
+                    Item.TargetGroup is not { } Group || !Groups.Contains(Group, StringComparer.OrdinalIgnoreCase)) return false;
+            }
+            SatelliteDelivered(Id, Satellite);
+            return true;
+        }
+    }
+
     public SatelliteNotification[] ResolvedSatelliteNotifications()
     {
         lock (Gate)

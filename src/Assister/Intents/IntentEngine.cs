@@ -17,8 +17,48 @@ public interface IIntentEngine
 
 public sealed class IntentEngine(IntentStore Store, IntentClassifier Native, IntentActionRegistry Registry) : IIntentEngine
 {
-    public async Task<IntentDecision> MatchAsync(string Text, CancellationToken Token) =>
-        IntentMatching.Match(Text, await Store.DefinitionsAsync(Token), Native, Registry);
+    public async Task<IntentDecision> MatchAsync(string Text, CancellationToken Token)
+    {
+        var Snapshot = await Store.SnapshotAsync(Token);
+        return IntentMatching.Match(Text, Snapshot.Definitions, Native, Registry, Snapshot.Templates);
+    }
+}
+
+internal sealed record IntentSnapshot(IntentDefinition[] Definitions, IReadOnlyDictionary<string, CompiledIntentTemplate> Templates);
+
+// One published catalog per application. A save during a cold read replaces the
+// revision object, so an earlier reader can never republish stale definitions.
+public sealed class IntentCatalogCache
+{
+    private sealed class Revision(IntentSnapshot? Value)
+    {
+        public IntentSnapshot? Snapshot { get; } = Value;
+    }
+    private Revision Current = new(null);
+    private readonly SemaphoreSlim Loading = new(1, 1);
+    internal void Invalidate() => Interlocked.Exchange(ref Current, new Revision(null));
+
+    internal async Task<IntentSnapshot> ReadAsync(IntentStore Store, CancellationToken Token)
+    {
+        Token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref Current).Snapshot is { } Ready) return Ready;
+        await Loading.WaitAsync(Token);
+        try
+        {
+            while (true)
+            {
+                var Before = Volatile.Read(ref Current);
+                if (Before.Snapshot is { } Loaded) return Loaded;
+                var Definitions = await Store.DefinitionsAsync(Token);
+                var Templates = Definitions.Where(D => D.Enabled).SelectMany(D => D.Patterns)
+                    .Distinct(StringComparer.Ordinal).ToDictionary(P => P, IntentTemplate.Compile, StringComparer.Ordinal);
+                var Snapshot = new IntentSnapshot(Definitions, Templates);
+                if (ReferenceEquals(Interlocked.CompareExchange(ref Current, new Revision(Snapshot), Before), Before))
+                    return Snapshot;
+            }
+        }
+        finally { Loading.Release(); }
+    }
 }
 
 public sealed record CompiledIntentTemplate(Regex Pattern, HashSet<string> Slots, string? TargetDomain);
@@ -62,7 +102,8 @@ public static class IntentTemplate
 
 public static class IntentMatching
 {
-    public static IntentDecision Match(string Text, IReadOnlyList<IntentDefinition> Definitions, IntentClassifier Native, IntentActionRegistry? Registry = null)
+    public static IntentDecision Match(string Text, IReadOnlyList<IntentDefinition> Definitions, IntentClassifier Native, IntentActionRegistry? Registry = null,
+        IReadOnlyDictionary<string, CompiledIntentTemplate>? Templates = null)
     {
         if (string.IsNullOrWhiteSpace(Text) || Text.Length > 1000) { return new("invalid-request", "", [], "Enter a request of 1 to 1000 characters."); }
         var Normalized = IntentClassifier.Normalize(Text);
@@ -86,7 +127,7 @@ public static class IntentMatching
         {
             foreach (var Template in Definition.Patterns)
             {
-                var Compiled = IntentTemplate.Compile(Template);
+                var Compiled = Templates is null ? IntentTemplate.Compile(Template) : Templates[Template];
                 var Match = Compiled.Pattern.Match(Normalized);
                 if (!Match.Success) { continue; }
                 var Target = Compiled.Slots.Contains("target") ? LanguageParser.Noun(Match.Groups["target"].Value) : Definition.Target;
@@ -108,6 +149,13 @@ public static class IntentMatching
             }
         }
         if (Candidates.Count == 0) { return new("unmatched", Normalized, [], "No enabled deterministic rule matched; the normal pipeline may use the LLM."); }
+        // Callers can edit returned phrase arrays without mutating the shared catalog.
+        if (Templates is not null)
+            for (var Index = 0; Index < Candidates.Count; Index++)
+            {
+                var Definition = Candidates[Index].Definition;
+                Candidates[Index] = Candidates[Index] with { Definition = Definition with { Patterns = [.. Definition.Patterns] } };
+            }
         // Multiple matching definitions are a visible conflict, never a priority-based silent action.
         if (Candidates.Count > 1) { return new("ambiguous", Normalized, Candidates.ToArray(), "More than one intent or slot extraction matches. Narrow the phrases before executing."); }
         if (Candidates[0].Intent is { Kind: DirectIntentKind.SetBrightness, BrightnessPercent: not (>= 0 and <= 100) })

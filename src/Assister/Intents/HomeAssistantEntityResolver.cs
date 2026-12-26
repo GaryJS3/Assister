@@ -10,7 +10,7 @@ public interface IEntityResolver
     EntityResolutionResult Resolve(IntentMatch Intent, string? SatelliteArea, HomeAssistantSnapshot Snapshot);
 }
 
-public sealed class HomeAssistantEntityResolver : IEntityResolver
+public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = null) : IEntityResolver
 {
     public EntityResolutionResult Resolve(IntentMatch Intent, string? SatelliteArea, HomeAssistantSnapshot Snapshot)
     {
@@ -117,6 +117,13 @@ public sealed class HomeAssistantEntityResolver : IEntityResolver
             var Assigned = InArea(Candidates, Area);
             Candidates = Assigned.Length > 0 ? Assigned : HomeAssistantEntitySearch.Find(Candidates.Where(Entity => string.IsNullOrWhiteSpace(Entity.AreaId)),
                 Area + " " + Target, Domains: Domain is null ? null : [Domain]);
+            // A configured briefing sensor breaks a tie only among temperature
+            // sensors actually assigned to the requested room.
+            if (Intent.Kind == DirectIntentKind.QueryTemperature && Assigned.Length > 1 &&
+                Configuration?.GetSection("Briefings:Rooms").GetChildren().FirstOrDefault(Room =>
+                    string.Equals(Room.Key, Area, StringComparison.OrdinalIgnoreCase))?.Value is { } Sensor &&
+                Assigned.FirstOrDefault(Entity => Entity.EntityId == Sensor) is { } Preferred)
+                return Result([Preferred], 1, []);
             if (Plural && Candidates.Length is > 0 and <= 64 && Intent.Kind != DirectIntentKind.QueryState)
             {
                 return Result(Candidates, 1, []);

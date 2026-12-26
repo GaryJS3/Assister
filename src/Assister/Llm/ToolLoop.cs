@@ -148,7 +148,10 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             using var Thinking = Round.Thinking(Index + 1, CancellationToken);
             using var ModelOutput = Round.ModelOutput(Index + 1, CancellationToken);
             LlmResponse Response;
-            var CanSpeak = OnText is not null && (RoundTools.Length == 0 || Choice == "none") && (!Control || ControlConfirmed) && (ReminderMutation is null || ReminderConfirmed) && (!CalendarChangeRequested || CalendarChangeConfirmed);
+            var CanSpeak = OnText is not null && (RoundTools.Length == 0 || Choice == "none")
+                && (!(Control || ControlAttempted || SearchFailed) || ControlConfirmed)
+                && (RequiredDataTool is null || DataConfirmed || DataUnavailable)
+                && (ReminderMutation is null || ReminderConfirmed) && (!CalendarChangeRequested || CalendarChangeConfirmed);
             await Assister.Voice.VoiceFeedback.EmitAsync("ai-think", Timeout.Token);
             try
             {
