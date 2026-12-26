@@ -9,6 +9,20 @@ internal static class ConversationClarification
 {
     private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
 
+    // A pronoun can refer to the last user-named item, never to a name
+    // invented in a model answer. A ring request only supplies a name.
+    internal static string? TrackerTarget(string Message, string? Previous)
+    {
+        if (string.IsNullOrWhiteSpace(Previous) || !Regex.IsMatch(IntentClassifier.Normalize(Message),
+            @"^(?:(?:yes|yeah|okay)[, ]+)?(?:please )?(?:help me )?(?:find|locate|track) (?:it|them)(?: again)?$", Options))
+            return null;
+        // Further sentences can only restate the loss or repeat the question.
+        var Match = Regex.Match(IntentClassifier.Normalize(Previous).Replace('’', '\''),
+            @"^(?:ring|find|locate|track|where is|where are|where's) (?<name>[^.!?]+)" +
+            @"(?:[.!?] (?:(?:or )?(?:it's|it is|they're|they are) (?:lost|missing)|(?:can you )?(?:help me )?(?:find|locate) (?:it|them)))*$", Options);
+        return Match.Groups["name"].Value;
+    }
+
     internal static NativeModuleResult? TryAnswer(string Message, bool HasHistory)
     {
         var Text = LanguageParser.Normalize(LiveSessionRules.WithoutWake(Message)).Replace('’', '\'');

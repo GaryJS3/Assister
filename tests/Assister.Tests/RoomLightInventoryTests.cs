@@ -11,6 +11,31 @@ public sealed class RoomLightInventoryTests : IHomeAssistantClient
 {
     Task IHomeAssistantClient.ControlAsync(HomeAssistantControl Control, CancellationToken Token) => throw new NotSupportedException();
 
+    [Fact]
+    public async Task CountNamesAndStatusUseTheSameRoomWithFreshState()
+    {
+        var Context = new DeviceConversationContext();
+        var Service = Coordinator();
+        Task<Assister.Contracts.RequestResult> Ask(string Text) =>
+            Service.ProcessWithHistoryAsync(new(Text), [], default, DeviceContext: Context);
+        var Count = await Ask("How many lights are in the office?");
+        Assert.Contains("2 available lights", Count.Response);
+        var Names = await Ask("What are they named?");
+        Assert.Contains("Desk and Floor", Names.Response);
+        var State = await Ask("What are their status?");
+        Assert.Contains("Desk is on and Floor is off", State.Response);
+        Assert.Equal(Count.EntityIds, State.EntityIds);
+        Assert.Equal("ambiguous", (await Ask("What is it set to now?")).Outcome);
+    }
+
+    [Fact]
+    public async Task UnboundSettingDoesNotGuessVolume()
+    {
+        var Result = await Coordinator().ProcessAsync(new("What's it set to now?"), default);
+        Assert.Equal("ambiguous", Result.Outcome);
+        Assert.Empty(Result.EntityIds);
+    }
+
     [Theory]
     [InlineData("What lights are in the office?")]
     [InlineData("Which lights do we have in the Office?")]

@@ -66,6 +66,11 @@ internal static class DeviceReplyPolicy
         return "succeeded";
     }
 
+    internal static bool ClaimsTrackerCheck(string Reply) =>
+        Regex.IsMatch(Reply.Replace('’', '\''),
+            @"\bi(?:'ve| have)? (?:just )?(?:checked|rechecked|queried|looked up) (?:[a-z'-]+ ){0,4}tracker\b" +
+            @"|\btracker(?:, which)? (?:still )?(?:shows|reports|says)\b", Options);
+
     // A future-tense promise is as misleading as a false receipt. Do not
     // confuse retrieval ("I remember...") with a commitment to save a fact.
     internal static bool ClaimsMemoryWrite(string? Reply) =>

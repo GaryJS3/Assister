@@ -58,9 +58,12 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
         var HistoryNeeded = MixedTemperature || (Home || SolarReading) && Regex.IsMatch(Request.Message, @"\b(?:history|historical|yesterday|earlier|afternoon|(?:this|last) (?:morning|evening|night|week|month))\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        var BatteryLevel = !Control && !HistoryNeeded && Regex.IsMatch(Text,
+            @"^\s*(?:what|how|check|tell me|show me)\b[^?!]*\bbattery (?:level|percentage|charge)\b",
+            RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
         var RequiredDataTool = !Control && Weather == WeatherRequestKind.Forecast && Selected.Contains("weather_forecast") ? "weather_forecast"
             : !Control && (HistoryNeeded || Weather == WeatherRequestKind.History) && Selected.Contains("ha_get_history") ? "ha_get_history"
-            : !Control && Weather == WeatherRequestKind.Current && Selected.Contains("ha_get_state") ? "ha_get_state" : null;
+            : !Control && (Weather == WeatherRequestKind.Current || BatteryLevel) && Selected.Contains("ha_get_state") ? "ha_get_state" : null;
         using (var Selection = RunTracing.Start("ToolSelection", "Tool selection", "Select tool groups from the current request and recent conversational context."))
         {
             Selection.Metadata(new { selectedTools = Selected.Order().ToArray(), capabilities = new { searchEntities = true, changeState = true, memory = Memory, weather = Weather == WeatherRequestKind.Forecast },
@@ -118,6 +121,7 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
         var ReminderMutation = ReminderRequested is not null && Selected.Contains(ReminderRequested) ? ReminderRequested : null;
         var ReminderConfirmed = false;
         var MemoryStored = false;
+        var TrackerChecked = false;
         var ReminderCorrection = false;
         var ControlAttempted = false;
         var ControlConfirmed = false;
@@ -254,7 +258,7 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                     return ("I couldn't get readings for both locations, so I can't compare them.", "unavailable");
                 if (RequiredDataTool == "weather_forecast" && DataUnavailable && !DataConfirmed && Outcome != "unavailable")
                     return ("I couldn't retrieve the requested forecast.", "unavailable");
-                if (RequiredDataTool is not null && !DataConfirmed && Outcome != "ambiguous" && Outcome != "unavailable")
+                if ((RequiredDataTool is not null || BatteryLevel) && !DataConfirmed && Outcome != "ambiguous" && Outcome != "unavailable")
                     return ("I could not retrieve the requested data. Please try a more specific question.", "unavailable");
                 if (SearchFailed && !ControlConfirmed)
                 {
@@ -291,6 +295,12 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                     }
                     throw new DeviceClarificationRequiredException(Answer);
                 }
+                if (!TrackerChecked && DeviceReplyPolicy.ClaimsTrackerCheck(Answer))
+                {
+                    const string Unverified = "I couldn't verify an updated tracker location.";
+                    if (OnText != null) await OnText(Unverified, Timeout.Token);
+                    return (Unverified, "unavailable");
+                }
                 if (!MemoryStored && (DeviceReplyPolicy.ClaimsMemoryWrite(Answer)
                     || Outcome == "succeeded" && MemoryAuthorization.CanStore(Text) && Selected.Contains("memory_store")))
                 {
@@ -326,6 +336,15 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                     Result = "{\"error\":\"Repeated control blocked.\"}";
                 }
                 else { Result = await Broker.ExecuteAsync(Call, Selected, Context, Timeout.Token); }
+                if (Call.Function.Name == "ha_locate_tracker")
+                {
+                    using var Location = JsonDocument.Parse(Result);
+                    var Reading = Location.RootElement;
+                    TrackerChecked |= Reading.ValueKind == JsonValueKind.Object && !Reading.TryGetProperty("error", out _)
+                        && Reading.TryGetProperty("EntityId", out var Id) && Id.ValueKind == JsonValueKind.String
+                        && Id.GetString() is { Length: > 0 } && Reading.TryGetProperty("CurrentlySeen", out var Seen)
+                        && Seen.ValueKind is JsonValueKind.True or JsonValueKind.False;
+                }
                 if (Call.Function.Name == "memory_store" && MemoryAuthorization.CanStore(Text))
                 {
                     using var Stored = JsonDocument.Parse(Result);
@@ -495,7 +514,7 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                             DataAttempts = 0;
                         }
                     }
-                    else DataConfirmed |= HasReading(Call.Function.Name, DataResult.RootElement);
+                    else DataConfirmed |= HasReading(BatteryLevel ? "battery_level" : Call.Function.Name, DataResult.RootElement);
                     DataUnavailable = !DataConfirmed && (RequiredDataTool == "weather_forecast" || DataAttempts >= 3);
                 }
                 Messages.Add(new("tool", Result, ToolCallId: Call.Id));
@@ -522,6 +541,11 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
         if (Result.ValueKind == JsonValueKind.Array)
             return Result.EnumerateArray().Any(Row => HasReading(Source, Row));
         if (Result.ValueKind != JsonValueKind.Object || Result.TryGetProperty("error", out _)) return false;
+        if (Source == "battery_level")
+            return (Field(Result, "entity_id") && Result.GetProperty("entity_id").ToString().Contains("battery", StringComparison.OrdinalIgnoreCase)
+                    || Field(Result, "name") && Result.GetProperty("name").ToString().Contains("battery", StringComparison.OrdinalIgnoreCase))
+                && Field(Result, "state") && decimal.TryParse(Result.GetProperty("state").ToString(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var Level) && Level is >= 0 and <= 100;
         if (Source == "weather_forecast")
             return Result.TryGetProperty("forecast", out var Forecast) && (Present(Forecast)
                 || Forecast.ValueKind == JsonValueKind.Array && Forecast.EnumerateArray().Any(Point =>
@@ -547,6 +571,7 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             if (Last == null || Last[^1] is not ('.' or '!')) return;
             var Sentence = string.Concat(Pending);
             Hold = Sentence.Contains('?') || DeviceReplyPolicy.ClaimsAction(Sentence, true) || DeviceReplyPolicy.ClaimsMemoryWrite(Sentence)
+                || DeviceReplyPolicy.ClaimsTrackerCheck(Sentence)
                 || DeviceReplyPolicy.Outcome(Sentence, Request) != "succeeded";
             if (Hold) return;
             // Keep the original chunks so progressive clients can recognize a stream.

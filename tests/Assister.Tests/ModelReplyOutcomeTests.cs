@@ -338,6 +338,34 @@ public sealed class ModelReplyOutcomeTests
         Assert.Empty(Spoken);
     }
 
+    [Theory]
+    [InlineData("I checked the tracker again. It is in the garage.")]
+    [InlineData("The tracker shows it in the garage.")]
+    public async Task TrackerClaimsNeedANewObservation(string Claim)
+    {
+        var (Result, Spoken) = await AskAsync("Any updates?", Claim);
+        Assert.Equal("unavailable", Result.Outcome);
+        Assert.DoesNotContain("garage", Result.Response);
+        Assert.Equal(Result.Response, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("ha_locate_tracker", """{"EntityId":"sensor.watch","CurrentlySeen":false}""", "succeeded")]
+    [InlineData("ha_locate_tracker", """{"error":"unavailable"}""", "unavailable")]
+    [InlineData("ha_get_state", """[{"entity_id":"sensor.vacuum_battery","state":"62"}]""", "succeeded")]
+    [InlineData("ha_get_state", """[{"entity_id":"sensor.temperature","state":"62"}]""", "unavailable")]
+    [InlineData("ha_get_state", """[{"entity_id":"sensor.vacuum_battery","state":"unknown"}]""", "unavailable")]
+    public async Task DeviceReadClaimsRequireTheRelevantData(string Tool, string Data, string Expected)
+    {
+        var Tracker = Tool == "ha_locate_tracker";
+        var Model = new ScriptedModel(Tracker ? "I checked the tracker again. It's out of range." : "It is at 62%.", Measurement: Tool);
+        var SourceTool = new Source(Tool, Data);
+        var Result = await Loop(Model, new Source("ha_search", "[]"), SourceTool).RespondWithOutcomeAsync(
+            new(Tracker ? "Check the tracker for my watch." : "What's the battery level of the robot vacuum?"), [], default);
+        Assert.Equal(Expected, Result.Outcome);
+        Assert.Equal(1, SourceTool.Calls);
+    }
+
     private static async Task<(RequestResult Result, List<string> Spoken)> AskAsync(string Request, string Reply)
     {
         var Model = new ScriptedModel(Reply);

@@ -19,6 +19,11 @@ requires a storage receipt. A withdrawn request clears pending announcements
 as well as device choices. Incomplete calculations and remarks addressed to
 a group ask for clarification without authorizing a task.
 
+Room light counts, names and status now use the same assigned lights.
+A tracker follow-up uses the item named by the user and reads its current
+location again. A device setting without a target prompts for the device.
+Battery percentages require a battery sensor reading.
+
 The review snapshot includes all 1,089 prior text requests and 21 read-only
 checks from the previous rollout. Alert responses and missing transcripts
 are counted separately. Simulated control results do not establish physical

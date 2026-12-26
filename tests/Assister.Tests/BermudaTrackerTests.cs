@@ -117,6 +117,33 @@ public sealed class BermudaTrackerTests
         Assert.DoesNotContain("detected", Result.Response);
     }
 
+    [Theory]
+    [InlineData("Find Jo's phone.", false, "succeeded")]
+    [InlineData("Can you ring Jo's phone? Or it's lost. Can you help me find it?", false, "succeeded")]
+    [InlineData("Where's Jo's phone?", true, "unavailable")]
+    [InlineData("Find Jo's phone. Actually, find my keys.", false, "ambiguous")]
+    [InlineData("What time is it?", false, "ambiguous")]
+    public async Task LocationFollowUpReadsTheNamedTrackerRatherThanAnOldAnswer(string Previous, bool Stale, string Outcome)
+    {
+        var Cache = new HomeAssistantStateCache();
+        Cache.Load(Json("""[{"entity_id":"sensor.phone","state":"Office","attributes":{}}]"""), Json("{}"),
+            Json("""[{"entity_id":"sensor.phone","platform":"bermuda","device_id":"phone","original_name":"Area"}]"""),
+            Json("""[{"id":"phone","name":"Jo's phone"}]"""), Json("[]"));
+        Cache.SetStale(Stale);
+        var Coordinator = new Assister.Voice.RequestCoordinator(new IntentClassifier(), new HomeAssistantEntityResolver(),
+            new(null!, Cache), Cache, Microsoft.Extensions.Logging.Abstractions.NullLogger<Assister.Voice.RequestCoordinator>.Instance);
+        var Result = await Coordinator.ProcessWithHistoryAsync(new("Yes, please help me locate it."),
+            [new("user", Previous), new("assistant", "Jo's phone was in the kitchen.")], default);
+        Assert.Equal(Outcome, Result.Outcome);
+        Assert.DoesNotContain("kitchen", Result.Response);
+        if (Outcome == "succeeded")
+        {
+            Assert.Contains("Office", Result.Response);
+            Assert.Equal("sensor.phone", Assert.Single(Result.EntityIds));
+        }
+        else Assert.Empty(Result.EntityIds);
+    }
+
     [Fact]
     public async Task ToolAndDirectIntentShareLocationAndStaleCacheBehavior()
     {

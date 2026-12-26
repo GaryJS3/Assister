@@ -119,7 +119,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result(TimerResponse.Response, TimerResponse.Outcome, "timer");
         if (Briefing != null && await Briefing.TryHandleAsync(Request, DateTimeOffset.UtcNow, CancellationToken) is { } Home)
             return Result(Home.Response, Home.Outcome, "household");
-        if (RoomLightInventory.TryRead(Request.Message, Cache, DeviceContext) is { } Inventory)
+        if (RoomLightInventory.TryRead(Request.Message, Cache, DeviceContext, DevicePrompt) is { } Inventory)
         {
             Resolution = Inventory.Resolution;
             return Result(Inventory.Response, Inventory.Outcome);
@@ -192,6 +192,13 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (FollowUp == null && DevicePrompt?.AwaitingStateQuery != true && DeviceFollowUp.NamesDeviceOnly(Request.Message))
             return Result("What would you like me to do with that device? Please include its name in your request.", "ambiguous", "clarification");
         var CurrentControl = FollowUp?.Command ?? ControlRequest.Parse(ClassifierText, Revision == null ? DevicePrompt : null);
+        if (CurrentControl is null && LanguageParser.Normalize(Request.Message).Replace('’', '\'') is
+            "what is it set to now" or "what's it set to now" or "what is it set to" or "what's it set to")
+        {
+            if (DevicePrompt is not { Pending: null, References: [var Device] })
+                return Result("Which device would you like me to check?", "ambiguous", "clarification");
+            ClassifierText = "what is the state of " + Device.EntityId;
+        }
         if (CurrentControl is null && DevicePrompt is { AwaitingStateQuery: true })
         {
             var Candidates = Cache.Snapshot().Entities.Where(Entity => DevicePrompt.References.Any(Reference => Reference.EntityId == Entity.EntityId)).ToArray();
@@ -292,6 +299,17 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Intent is null)
         {
+            if (CurrentControl is null && Request.Documents is not { Count: > 0 }
+                && ConversationClarification.TrackerTarget(Request.Message, History.LastOrDefault(Item => Item.Role == "user")?.Content) is { } Target)
+            {
+                var TrackerSnapshot = Cache.Snapshot();
+                if (Target.Length == 0) return Result("Which item would you like me to locate?", "ambiguous", "clarification");
+                if (TrackerSnapshot.IsStale) return Result("Home Assistant is unavailable.", "unavailable");
+                var Matches = BermudaTracker.Find(TrackerSnapshot, Target);
+                if (Matches.Length != 1) return Result("Which tracked item would you like me to locate?", "ambiguous", "clarification");
+                Resolution = new(Matches, 1, []);
+                return Result(BermudaTracker.Read(TrackerSnapshot, Matches[0]).Response, "succeeded");
+            }
             if (CurrentControl is null && DeviceContext?.RecentControl() is { } Receipt
                 && AdjustmentClarification(Request.Message, History, Receipt) is { } Question)
             {
