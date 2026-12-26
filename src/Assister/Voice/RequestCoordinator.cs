@@ -16,6 +16,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
     Assister.Satellites.AnnouncementHandler? Announcements = null,
     Assister.Interactions.RichNotificationBridge? Rich = null, Assister.Modules.Briefings.DailyBriefing? Briefing = null) : IRequestCoordinator
 {
+    internal const string InvalidModelReply = "The language model returned an invalid or incomplete response. Please try again.";
+    internal const string ModelUnavailable = "The language model is unavailable. You can still use supported direct device commands.";
+
     public Task<RequestResult> ProcessAsync(UserRequest Request, CancellationToken CancellationToken) => ProcessWithHistoryAsync(Request, [], CancellationToken);
 
     public async Task<RequestResult> ProcessWithHistoryAsync(UserRequest Request, IReadOnlyList<LlmMessage> History, CancellationToken CancellationToken,
@@ -78,10 +81,11 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result("Acknowledged.", "succeeded", "satellite-acknowledgement");
         if (Assister.Satellites.AlertDismissal.IsExplicitDismissal(Request.Message))
             return Result("I couldn't match that to a single ringing alert.", "unavailable", "satellite-acknowledgement");
-        // A polite decline is not a new command. In particular, never let the
-        // model repeat a reminder creation from the preceding turn.
+        // A pause or polite decline should not repeat work or prompt the
+        // speaker to continue. Leave scheduled tasks alone.
         if (System.Text.RegularExpressions.Regex.IsMatch(LiveSessionRules.Normalize(Request.Message),
-            @"^no (?:thank you|thanks)(?: jarvis)?(?: i appreciate it(?: though)?)?$",
+            @"^no (?:thank you|thanks)(?: jarvis)?(?: i appreciate it(?: though)?)?$" +
+            @"|^(?:please )?(?:wait|hold on)(?: a (?:moment|second))?(?: please)?$",
             System.Text.RegularExpressions.RegexOptions.NonBacktracking))
         {
             if (DeviceContext != null) DeviceContext.Announcement = null;
@@ -374,8 +378,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 }
                 Logger.LogWarning("Language model request failed ({FailureType}).", Error.GetType().Name);
                 return Result(Error is Assister.Llm.InvalidLanguageModelResponseException
-                    ? "The language model returned an invalid or incomplete response. Please try again."
-                    : "The language model is unavailable. You can still use supported direct device commands.", "unavailable", "language-model");
+                    ? InvalidModelReply : ModelUnavailable, "unavailable", "language-model");
             }
         }
         if (Intent.Kind == DirectIntentKind.SetBrightness && Intent.BrightnessPercent is not (>= 0 and <= 100))

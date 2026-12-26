@@ -1,8 +1,22 @@
 # Assister progress
 
-Updated December 25, 2026. See [roadmap.md](roadmap.md) for planned work and [PROJECT.md](PROJECT.md) for architectural decisions.
+Updated December 26, 2026. See [roadmap.md](roadmap.md) for planned work and [PROJECT.md](PROJECT.md) for architectural decisions.
 
 ## Current state
+
+### December 26, 2026 — reviewing false success reports
+
+The [request audit](tools/Assister.RequestAudit/README.md) can score saved
+replies separately from a new replay. On the same 1,110 replies, the review
+explained 41 of the 48 earlier wording flags and retained seven for inspection.
+These are review decisions. They do not change the recorded outcomes or
+establish that every answer is factually correct. The new pass also distinguishes
+failed inference from a genuine answer about unavailable household data.
+
+The Office host now recognizes read-only questions about the names and status
+of a complete room light list and a follow-up about a named tracker. A brief
+pause receives an acknowledgement. Missing task references, requests for
+identifying clues and unsuccessful sensor searches receive explicit outcomes.
 
 ### December 25, 2026 — conversational reply review
 

@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Assister.Tests" />
+    <InternalsVisibleTo Include="Assister.RequestAudit" />
     <ProjectReference Include="..\Assister.Contracts\Assister.Contracts.csproj" />
   </ItemGroup>
 

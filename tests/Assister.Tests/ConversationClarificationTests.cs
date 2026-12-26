@@ -22,6 +22,9 @@ public sealed class ConversationClarificationTests : IHomeAssistantClient
     [InlineData("Hey everyone, it's dinner time.", "announcement")]
     [InlineData("Your wrist, cancel. Yours sounds more robotic.", "stop")]
     [InlineData("It’s um...", "finish")]
+    [InlineData("So if I'm not there, then you're completing?", "task")]
+    [InlineData("Will you still do it when I'm away?", "task")]
+    [InlineData("Look at that. What's inside this? Can you tell?", "see")]
     [InlineData("Yeah.", "what")]
     [InlineData("I'm divided into 2,999.", "divide")]
     [InlineData("40 divided by", "divide")]
@@ -36,6 +39,24 @@ public sealed class ConversationClarificationTests : IHomeAssistantClient
         Assert.Null(State.Pending);
         Assert.Null(State.Announcement);
         Assert.Empty(Reply.EntityIds);
+    }
+
+    [Theory]
+    [InlineData("Wait.")]
+    [InlineData("Hold on a moment, please.")]
+    [InlineData("Please wait a second.")]
+    public async Task ABriefPauseDoesNotPromptOrCompleteAChoice(string Text)
+    {
+        var Context = new DeviceConversationContext
+        {
+            Pending = new("turn_off", "fan"), UpdatedAt = DateTimeOffset.UtcNow,
+            Announcement = new("pending", ["Kitchen"], DateTimeOffset.UtcNow)
+        };
+        var Reply = await Coordinator().ProcessWithHistoryAsync(new(Text), [], default, DeviceContext: Context);
+        Assert.Equal("acknowledgement", Reply.HandledBy);
+        Assert.Equal("Okay.", Reply.Response);
+        Assert.Null(Context.Announcement);
+        Assert.Null(Context.Pending);
     }
 
     [Fact]
@@ -90,6 +111,8 @@ public sealed class ConversationClarificationTests : IHomeAssistantClient
     [InlineData("I should have brought my laptop. Can you locate it?")]
     [InlineData("Cancel my appointment.")]
     [InlineData("Yeah.")]
+    [InlineData("Will you do it later?")]
+    [InlineData("Look, what's inside this? I can't read it.")]
     public void CompleteQuestionsAndContextualAnswersKeepTheirRoute(string Text)
     {
         Assert.False(StopCommands.IsStop(Text));

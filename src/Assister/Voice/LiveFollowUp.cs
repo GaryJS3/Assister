@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Assister.Contracts;
+using Assister.Intents;
 using Assister.Llm;
 using Assister.Modules.Briefings;
 using Assister.Tools;
@@ -35,10 +36,15 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
             : Command ? (ReplyKind.Command, Windows.Command)
             : Continuing ? (ReplyKind.Conversation, Windows.Conversation)
             : Fact ? (ReplyKind.Fact, Windows.Fact) : (ReplyKind.General, Windows.General);
-        return new(Question, Answer, Kind, Seconds, Device) { Module = Result.HandledBy };
+        return new(Question, Answer, Kind, Seconds, Device)
+        {
+            Module = Result.HandledBy,
+            LightInventory = RoomLightInventory.CanContinue(Question, Result)
+        };
     }
 
     private string? Module { get; init; }
+    private bool LightInventory { get; init; }
 
     // Return a diagnostic reason for permitted continuations. Never send a rejected
     // transcript to the controller or ask a model to judge background speech.
@@ -96,6 +102,14 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
                 Matches(Words, @"^(at |in |tomorrow )?\d{1,2}( \d{2})?( am| pm| minutes?| hours?)?$"))
                 return "clarification-time";
         }
+
+        // Limit these read-only continuations to the controller's own grammar.
+        // A ring request can name a tracker but cannot authorize ringing it.
+        if (LightInventory && RoomLightInventory.IsFollowUp(Text)) return "light-inventory";
+        if (ConversationClarification.TrackerTarget(Text, Question) is { Length: > 0 } Target
+            && !Matches(Target, @"\b(?:and|or|then)\b|[,;]")
+            && new IntentClassifier().Classify($"find {Target}") is { Kind: DirectIntentKind.QueryTracker })
+            return "tracker-location";
 
         if (DeviceTopic)
         {

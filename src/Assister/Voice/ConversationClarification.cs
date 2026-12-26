@@ -32,6 +32,16 @@ internal static class ConversationClarification
             return new("I'm Assister. I don't have a verified creation date.", "unavailable");
 
         static NativeModuleResult Ask(string Question) => new(Question, "ambiguous");
+        // With no previous task or attached document, a pronoun gives us
+        // neither an action to confirm nor an object we can inspect.
+        if (!HasHistory && Regex.IsMatch(Text,
+            @"^(?:so )?(?:(?:if|when|while) (?:i'm|i am|we're|we are) (?:away|gone|not (?:here|there|home)),? (?:then )?)?" +
+            @"(?:(?:will|can|would|could) you (?:still )?(?:complete|finish|do)|(?:you'll|you will) (?:still )?(?:complete|finish|do)|(?:you're|you are) (?:still )?(?:completing|finishing|doing))" +
+            @"(?: (?:it|that|this))?(?: (?:later|anyway|when i'm away))?$", Options))
+            return Ask("Which task do you mean?");
+        if (!HasHistory && Regex.IsMatch(Text, @"\b(?:look|see|read|show)\b", Options)
+            && Regex.IsMatch(Text, @"\bwhat(?:'s| is) (?:in here|inside (?:this|that|it))(?:\? |$)", Options))
+            return Ask("I can't see what you're looking at. Could you describe the item or read the text to me?");
         // A cancellation quoted inside continuing speech is not a selection
         // of any particular timer, reminder or device.
         if (Regex.IsMatch(Text, @"^[^.!?]+, cancel(?: that)?[.!?] .+", Options))

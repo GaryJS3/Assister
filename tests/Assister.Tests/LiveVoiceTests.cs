@@ -79,6 +79,47 @@ public sealed class LiveVoiceTests
     }
 
     [Theory]
+    [InlineData("How many lights are in the office?", "What are they named?")]
+    [InlineData("What are they named?", "What are their status?")]
+    [InlineData("Which lights do we have in the office?", "Are they on?")]
+    public void WakeFreeInventoryFollowUpsRequireAConfirmedLightList(string Question, string FollowUp)
+    {
+        var Result = new RequestResult("Desk and Floor.", null, "direct-intent", Guid.NewGuid(), "succeeded",
+            ["light.desk", "light.floor"], 1, 0);
+        var (Intent, Text) = LiveSessionRules.AssistantIntent(FollowUp, false);
+        Assert.Equal(LiveIntent.Request, Intent);
+        var Last = LiveFollowUp.From(Question, Result, true);
+        Assert.Equal("light-inventory", Last.Relevant(Text));
+        Assert.Null(Last.Relevant("What are their names and turn them on?"));
+        Assert.Null(LiveFollowUp.From("Turn on the lights", Result, false).Relevant(Text));
+        Assert.Null(LiveFollowUp.From(Question, Result with { HandledBy = "language-model" }, false).Relevant(Text));
+        Assert.Null(LiveFollowUp.From(Question, Result with { EntityIds = [] }, false).Relevant(Text));
+        Assert.Null(LiveFollowUp.From(Question, Result with { EntityIds = ["switch.desk"] }, false).Relevant(Text));
+        Assert.Null(LiveFollowUp.From(Question, Result with { EntityIds = Enumerable.Range(1, 9).Select(Id => $"light.{Id}").ToArray() }, false).Relevant(Text));
+        Assert.Null(LiveFollowUp.From(Question, Result with { Response = "Desk. Other lights in that room are unavailable." }, false).Relevant(Text));
+        Assert.Null(LiveFollowUp.From(Question, Result with { Outcome = "unavailable" }, false).Relevant(Text));
+    }
+
+    [Theory]
+    [InlineData("Can you ring Jo's phone? Or it's lost. Can you help me find it?", "Yes, please help me find it.", "tracker-location")]
+    [InlineData("Where are my keys?", "Please locate them again.", "tracker-location")]
+    [InlineData("Find my phone.", "Yes, please ring it.", null)]
+    [InlineData("Find my phone.", "Find it and turn on the lights.", null)]
+    [InlineData("Find my phone and my keys.", "Please locate it.", null)]
+    [InlineData("Find my phone. Actually, find my keys.", "Please locate it.", null)]
+    [InlineData("Where is it?", "Help me find it.", null)]
+    [InlineData("Where is Paris?", "Help me find it.", null)]
+    [InlineData("Can you help me?", "Yes, please help me find it.", null)]
+    public void WakeFreeTrackerLocationRequiresOneUserNamedTracker(string Question, string Reply, string? Expected)
+    {
+        var Last = LiveFollowUp.From(Question, new("I couldn't ring Jo's phone.", null, "language-model",
+            Guid.NewGuid(), "unavailable", [], null, 0), false);
+        var (Intent, Text) = LiveSessionRules.AssistantIntent(Reply, false);
+        Assert.Equal(LiveIntent.Request, Intent);
+        Assert.Equal(Expected, Last.Relevant(Text));
+    }
+
+    [Theory]
     [InlineData("Actually, make them 50%.", true)]
     [InlineData("Can you send the matri to 50% instead?", true)]
     [InlineData("What about the other one?", true)]

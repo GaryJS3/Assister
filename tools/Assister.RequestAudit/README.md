@@ -73,3 +73,46 @@ For a regex timeout the error row includes the application method when available
 the timeout in milliseconds and the input length. It omits the input and pattern.
 Investigate the affected stage, then replay from a clean store. Retrying only the
 failed turn could reuse state changed before the exception.
+
+## Review answers for possible false successes
+
+Use `--review` with the history and a **scored** response export. This pass
+reads files only. It never starts the controller, calls a provider or executes
+an action. The default replay above uses a model stub and omits response text,
+so it cannot stand in for a scored model run.
+
+```powershell
+dotnet run -c Release --project tools/Assister.RequestAudit -- --review ./private/history.jsonl ./private/replies.jsonl ./private/findings.jsonl
+```
+
+Include one row per run in both files. The reviewer matches IDs without regard
+to case and rejects missing, extra or duplicate IDs. History rows must include
+`id` and the original `message`. Scored rows should look like this example.
+
+```json
+{"id":"test-1","outcome":"succeeded","category":"model","handledBy":"language-model","response":"The lamp is off. Would you like me to switch it on?","blocked":false,"controls":[],"toolsUsed":["ha_get_state"]}
+```
+
+Use `controls` for simulated executions and `toolsUsed` for calls made in this
+turn. A requested control without an execution still warrants review. Include
+`blocked` even when false. Keep unscored, acknowledgement and no-text rows
+in the export so the counts reconcile.
+
+Each finding contains only the run ID, disposition, reason and signal names.
+Keep the file private because the IDs link to household history. The review
+never changes recorded or replayed outcomes.
+
+| Disposition | Interpretation |
+| --- | --- |
+| `review` | Inspect the answer and trace. A blocked provider on a success, missing evidence or an unsupported completion claim takes priority over conversational wording. |
+| `explained` | The request or a corresponding tool call explains the wording, such as a greeting, a history quotation or an optional offer after a state read. |
+| `no-signal` | No applicable warning was detected. This does not verify factual accuracy. |
+| `not-success` | The replay already reported a different outcome. |
+| `skipped` | The record lacks speech or belongs to the acknowledgement channel. |
+| `unscored` | The replay could not provide a model answer or failed. Restore the missing dependency and replay the affected conversation. |
+
+Exit code 1 indicates unscored rows, including controller fallbacks for
+unavailable or invalid model replies. Exit code 2 indicates invalid inputs
+or a file error. Review flags alone leave the exit code at zero. To measure a
+rule change, score the same responses with both versions before comparing a
+new model run. Wording can vary between runs.

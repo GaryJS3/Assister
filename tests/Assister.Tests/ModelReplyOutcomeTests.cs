@@ -33,6 +33,7 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("I'm here. What light would you like me to change?")]
     [InlineData("Sure. What room did you mean?")]
     [InlineData("I'm still not following what you'd like me to do. Could you tell me more?")]
+    [InlineData("I searched but couldn't find any matching entities. Let me know what it's called and I can try again.")]
     [InlineData("Got it. What would you like to do in the office?")]
     public async Task MissingInformationIsReportedAsClarification(string Reply)
     {
@@ -47,10 +48,12 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("I couldn't retrieve the forecast. Would you like me to try again?", "unavailable")]
     [InlineData("I’m sorry, but I can’t access the weather station right now.", "unavailable")]
     [InlineData("Hourly forecasts are unavailable.", "unavailable")]
+    [InlineData("I searched but couldn't find any matching sensors.", "unavailable")]
     [InlineData("I don't have a rain forecast available from your station. It's cloudy now.", "unavailable")]
     [InlineData("The lights are on, but I can't see their brightness level. Would you like me to set them to 50%?", "unavailable")]
     [InlineData("I don't have a list of invitations to reference. Were you thinking of an earlier conversation?", "unavailable")]
     [InlineData("I'm unable to reach the provider.", "unavailable")]
+    [InlineData("I'm your assistant. I don't have a verified name for my creator.", "unavailable")]
     [InlineData("I could not verify the readings.", "unavailable")]
     [InlineData("I don't have a reminder tool available right now, so I can't cancel anything.", "unavailable")]
     [InlineData("There's no connected speaker available to adjust.", "unavailable")]
@@ -76,10 +79,23 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("What is the opposite of unfinished?", "Done.")]
     [InlineData("How bright is the light?", "The brightness is set to 20 percent.")]
     [InlineData("Tell me a recipe.", "I don't have a recipe tool, but here's a simple chicken soup recipe.")]
+    [InlineData("Tell me a recipe.", "Here's a soup recipe:\n- Simmer carrots or peas in stock\n- Season to taste\n\nWant a thicker or lighter version?")]
     public async Task UsefulAnswersAndOptionalFollowUpsKeepSuccess(string Request, string Reply)
     {
         var (Result, Spoken) = await AskAsync(Request, Reply);
         Assert.Equal("succeeded", Result.Outcome);
+        Assert.Equal(Reply, string.Concat(Spoken));
+    }
+
+    [Theory]
+    [InlineData("I'm not aware of a specific author. Do you remember any other details?", "ambiguous")]
+    [InlineData("I can't identify the author. Could you share another clue?", "ambiguous")]
+    [InlineData("I don't have that story in our conversation history. Do you remember any other details?", "ambiguous")]
+    [InlineData("I'm not aware of a particular author.", "unavailable")]
+    public async Task UnknownIdentificationIsNotAnAnswer(string Reply, string Expected)
+    {
+        var (Result, Spoken) = await AskAsync("Who wrote that story?", Reply);
+        Assert.Equal(Expected, Result.Outcome);
         Assert.Equal(Reply, string.Concat(Spoken));
     }
 

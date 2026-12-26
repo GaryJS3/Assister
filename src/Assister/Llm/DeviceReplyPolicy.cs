@@ -23,21 +23,28 @@ internal static class DeviceReplyPolicy
             || Matches(@"\bi (?:still )?need to know (?:what|which|when|where|how|the)\b")
             || Matches(@"\bi (?:need to clarify|don't know|do not know) (?:what|which|who|where|when)\b[^.!?]*(?:referr?ing to|refers to|you mean|you want|you(?:'re| are) talking about)\b")
             || Matches(@"\bi (?:still )?need (?:a |the |more |some |your )?(?:time|date|location|name|room|device|context|details?|information)\b")
+            || Matches(@"\b(?:tell me|let me know) (?:what (?:it|the (?:device|sensor))'s called|the (?:exact )?(?:device|sensor) name)\b")
             || Matches(@"\bwhat (?:lights?|lamps?|fans?|switch(?:es)?|devices?|rooms?|targets?) (?:do|did|should|would|are)\b[^?]*\?")
             || Matches(@"\b(?:which (?:one|of|should|would|do|did|[a-z]+ (?:do|did|should|would|or))|(?:did|do) you mean|are you (?:asking|referring))\b[^?]*\?"))
             return "ambiguous";
 
         const string Opening = @"^(?:(?:i'm |i am )?sorry[,!.\s]+(?:but )?)?";
+        if (Matches(Opening + @"(?:i(?:'m| am) not aware of|i (?:can't|cannot|couldn't) identify|i (?:don't|do not) have [^.!?]+ in (?:our|the) conversation history)\b")
+            && Regex.IsMatch(Request.Trim(), @"^(?:who|what (?:was|is|were)|identify|can you identify)\b", Options))
+            return Matches(@"\b(?:do you (?:recall|remember|have)|(?:can|could) you (?:share|give|provide|tell))\b[^?]*\?")
+                ? "ambiguous" : "unavailable";
         if (Matches(Opening + @"i (?:can't|cannot|can not|am unable to) (?:(?:help|assist) (?:you )?with (?:that|this)|do that|comply)\b"))
             return "unmatched";
 
         if (Matches(Opening + @"(?:i (?:can't|cannot|can not|couldn't|could not|was unable to|am unable to|failed to)|i'm unable to)\b")
             || Matches(Opening + @"i (?:don't|do not) (?:know|have (?:specific |verified )?information (?:about|on))\b[^.!?]*(?:who|when|where|what|how)\b")
             || Matches(Opening + @"i (?:don't|do not) have (?:access|(?:any |the |that )?(?:information|data|permission))\b")
+            || Matches(@"\bi (?:don't|do not) have a verified (?:name for my (?:creator|developer)|creation date)\b")
             || Matches(Opening + @"i (?:don't|do not) have (?:a |the |any )?(?:[a-z]+ ){0,3}(?:forecast|reading|measurement)s? available\b")
             || Matches(Opening + @"i (?:don't|do not) have (?:a |the )?list of [^.!?]+ to (?:check|reference|consult)\b")
             || Matches(@"\bbut i (?:can't|cannot|couldn't) (?:see|read|verify|confirm) (?:its|their|the) (?:current )?(?:brightness|temperature|humidity|power|volume|state)\b")
             || Matches(Opening + @"i (?:don't|do not) have [^.!?]+\btool(?:s| calls)? available\b")
+            || Matches(@"\b(?:couldn't|could not|didn't|did not) find (?:any |a )?matching (?:entities|entity|sensors?|devices?)\b")
             || Matches(@"\bi (?:don't|do not) have (?:a |the |any )?(?:[a-z]+ ){0,3}tools? to \w+")
             || Matches(@"\b(?:there(?:'s| is) no (?:historical|history|temperature|solar) data available|i'm not finding [^.!?]+\bso i can't (?:report|calculate|retrieve))\b")
             || Matches(Opening + @"there(?:'s| is| are) no [^.!?]+\bavailable to (?:adjust|control|set|turn|change|switch)\b")
@@ -47,7 +54,8 @@ internal static class DeviceReplyPolicy
         if (!Text.Contains('?')) return "succeeded";
         if (Matches(@"\bi can (?:turn|set|change|adjust|dim|switch)\b[^?]*\bwould you like me to do that\?"))
             return "ambiguous";
-        if (Matches(@"^[^.!?]+\bor\b[^.!?]+\?")
+        // A later paragraph may offer variations after a complete answer.
+        if (Matches(@"^[^.!?\r\n]+\bor\b[^.!?\r\n]+\?")
             || Matches(@"(?:^|[.!—]\s+)(?:which\b|what (?:time|date|day|room|device|setting|level|percentage|should|did you (?:mean|have in mind))\b|what would you like (?:me )?to (?:do with|set|name|call|change|turn)\b)")
             || Matches(@"\bwould you like (?:me )?to [^?]+ instead\?")
             || Matches(@"\bi (?:don't|do not) (?:see|have) [^?]+\b(?:would you like|could you|what .+ where)\b"))

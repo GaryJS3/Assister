@@ -14,9 +14,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
-if (args.Length != 3)
+if (args is ["--review", var HistoryPath, var ReplyPath, var ReviewPath])
+    return ReplyAudit.Run(HistoryPath, ReplyPath, ReviewPath);
+
+if (args.Length != 3 || args[0] == "--review")
 {
     Console.Error.WriteLine("Usage: Assister.RequestAudit history.jsonl snapshot.json new-results.jsonl");
+    Console.Error.WriteLine("       Assister.RequestAudit --review history.jsonl replies.jsonl new-findings.jsonl");
     return 2;
 }
 
