@@ -86,6 +86,17 @@ public sealed class EchoMuseTests
         Assert.Equal("turn_acknowledgement", Sent[1].GetProperty("type").GetString());
         Assert.Equal(Request, Sent[1].GetProperty("requestId").GetString());
         Assert.False(Sent[1].GetProperty("acknowledged").GetBoolean());
+        // The controller can finish and start the next attempt before the
+        // provider's finally block releases the previous turn. No audio played.
+        Assert.Null(await Device.StartAsync("overlap", null, default, Request));
+        Assert.True(Device.Handle(Message(new { type = "turn_finished", deviceId = "device", sessionId = Turn.SessionId })));
+        var Reopening = Device.StartAsync("retry", null, default, Request);
+        Assert.False(Reopening.IsCompleted);
+        Device.Release(Turn);
+        using var Retry = await Reopening.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.NotNull(Retry);
+        Assert.True(Retry.Activation.AcknowledgementOnly);
+        Device.Release(Retry);
         Assert.False(Device.Handle(Message(new { type = "acknowledgement_listen_finished", deviceId = "device", requestId = "stale" })));
         var Stopping = Device.StopAcknowledgementListeningAsync(default);
         Assert.Equal("stop_acknowledgement_listen", Sent[2].GetProperty("type").GetString());

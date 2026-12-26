@@ -266,7 +266,9 @@ public sealed class EchoMuseConnection(string DeviceId, string Id, string Label,
         private readonly TaskCompletionSource<string> End = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<bool> Playback = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal bool CanHandOff => ControllerEnded && !IsCancelled && Playback.Task.IsCompletedSuccessfully && Playback.Task.Result;
+        private volatile bool AcknowledgementWriteStarted;
+        internal bool CanHandOff => ControllerEnded && !IsCancelled
+            && (AcknowledgementWriteStarted || Playback.Task.IsCompletedSuccessfully && Playback.Task.Result);
         private readonly CancellationTokenSource Lifetime;
         private long Bytes;
         private string Response = "";
@@ -287,11 +289,17 @@ public sealed class EchoMuseConnection(string DeviceId, string Id, string Label,
         }
         public string SessionId { get; }
         public string? AcknowledgementRequestId { get; }
-        public Task CompleteAcknowledgementAsync(bool Acknowledged, CancellationToken Token) => Owner.WriteAsync(new
+        public Task CompleteAcknowledgementAsync(bool Acknowledged, CancellationToken Token)
         {
-            type = "turn_acknowledgement", deviceId = Owner.Device, sessionId = SessionId,
-            requestId = AcknowledgementRequestId, acknowledged = Acknowledged
-        }, Token);
+            // Silent turns have no playback receipt. The controller can return
+            // turn_finished and start a retry before this write resumes.
+            AcknowledgementWriteStarted = AcknowledgementRequestId is not null;
+            return Owner.WriteAsync(new
+            {
+                type = "turn_acknowledgement", deviceId = Owner.Device, sessionId = SessionId,
+                requestId = AcknowledgementRequestId, acknowledged = Acknowledged
+            }, Token);
+        }
         public string SatelliteId => Owner.SatelliteId;
         public string Name => Owner.Name;
         public string? Area => Owner.Area;
