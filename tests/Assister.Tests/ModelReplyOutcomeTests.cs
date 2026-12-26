@@ -87,6 +87,15 @@ public sealed class ModelReplyOutcomeTests
         Assert.Equal(Reply, string.Concat(Spoken));
     }
 
+    [Fact]
+    public async Task SpeculativeNamesAreReplacedBeforeSpeech()
+    {
+        var (Result, Spoken) = await AskAsync("Who wrote that story?", "It sounds like A or possibly B. Can you give more details?");
+        Assert.Equal("ambiguous", Result.Outcome);
+        Assert.Contains("one more clue", Result.Response);
+        Assert.Equal(Result.Response, string.Concat(Spoken));
+    }
+
     [Theory]
     [InlineData("I'm not aware of a specific author. Do you remember any other details?", "ambiguous")]
     [InlineData("I can't identify the author. Could you share another clue?", "ambiguous")]

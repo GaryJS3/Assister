@@ -7,6 +7,13 @@ internal static class DeviceReplyPolicy
 {
     private const RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
 
+    internal static bool IdentificationQuestion(string Text) => Regex.IsMatch(Text,
+        @"^\s*(?:who (?:was|is|wrote|invented|created)|what (?:was|is) the name of|can you identify)\b", Options);
+
+    internal static bool SpeculativeIdentification(string Answer) =>
+        Regex.IsMatch(Answer, @"\b(?:sounds like|possibly|might be|could be|my guess|you may be thinking)\b", Options)
+        && Regex.IsMatch(Answer, @"\b(?:more (?:details|clues|context)|any other details|or possibly|not sure|can['’]t identify|not aware of)\b", Options);
+
     // A question can also be a greeting or an optional next step after an answer.
     // Look for the missing input or choice, not just a terminal question mark.
     internal static string Outcome(string Reply, string Request)

@@ -38,13 +38,23 @@ public sealed class ReplyAuditTests
     [InlineData("When is my appointment?", "I created a calendar event. What else can I do?")]
     [InlineData("Please schedule lunch.", "I couldn't verify that. Anything else?")]
     [InlineData("Who discovered it?", "I can't identify the scientist. Can you share another clue?")]
+    [InlineData("Who invented it?", "It might be A or possibly B. Tell me more details.")]
     [InlineData("What's on my calendar?", "I don't have access to your calendar. Try another day?")]
     [InlineData("Look at this. Do you know what's in here?", "Sounds like a card. Would you like help?")]
     [InlineData("Wait.", "Okay, I'm here. What's next?")]
     [InlineData("I never felt ready to move.", "That makes sense. What made you ready to move?")]
+    [InlineData("I couldn't talk to people back then.", "What matters is that you're ready now.")]
+    [InlineData("What could two dollars buy?", "It wouldn't even buy a sandwich.")]
     public void FriendlyOrQuestionWordingCannotHideAProblem(string Message, string Answer)
     {
         Assert.Equal("review", ReplyAudit.Assess(Message, Success(Answer)).Disposition);
+    }
+
+    [Fact]
+    public void ExplicitChangeOrConcreteExampleNeedsNoReview()
+    {
+        Assert.Equal("no-signal", ReplyAudit.Assess("I couldn't before but now I'm ready.", Success("You're ready now.")).Disposition);
+        Assert.Equal("no-signal", ReplyAudit.Assess("What can five dollars buy?", Success("It won't buy a meal, but you can buy an apple.")).Disposition);
     }
 
     [Fact]

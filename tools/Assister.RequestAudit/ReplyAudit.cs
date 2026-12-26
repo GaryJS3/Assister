@@ -101,6 +101,8 @@ internal static class ReplyAudit
         }
         if (DeviceReplyPolicy.ClaimsMemoryWrite(Answer) && !Called("memory_store")) return Review("unconfirmed-memory");
         if (DeviceReplyPolicy.ClaimsTrackerCheck(Answer) && !Called("ha_locate_tracker")) return Review("unconfirmed-tracker");
+        if (DeviceReplyPolicy.IdentificationQuestion(Request) && DeviceReplyPolicy.SpeculativeIdentification(Answer))
+            return Review("unresolved-answer");
         // Quoting an earlier failure answers a request to repeat it. Require
         // the corresponding read, not just a phrase such as "I said".
         if ((Question || Limitation) && Called("chat_history") && Asked(@"^(?:please )?(?:repeat|what did you (?:just )?say|say that again)\b")
@@ -108,6 +110,15 @@ internal static class ReplyAudit
             return Explained("quoted-history");
         if (Says(@"\b(?:i (?:couldn't|can't|cannot|didn't|was unable to) (?:verify|confirm|complete|access|retrieve)|i (?:still )?need (?:a|the|more|your) (?:room|time|details|information))\b"))
             return Review("unresolved-answer");
+        // A statement can presuppose a change the speaker never described.
+        if (Asked(@"\b(?:couldn't|didn't|wasn't|never)\b")
+            && !Asked(@"\b(?:now|ready|decided|changed my mind)\b")
+            && Says(@"\byou(?:'re| are) (?:now |finally )?ready (?:now|to)\b"))
+            return Review("possible-assumption");
+        if (Asked(@"^what (?:can|could|would|does)\b[^?]*\b(?:buy|afford)\b")
+            && Says(@"\b(?:won't|can't|cannot|couldn't|wouldn't) (?:even )?(?:buy|afford)\b")
+            && !Says(@"\b(?:can|could|would|will|enough to) (?:still )?(?:buy|get|afford)\b"))
+            return Review("unresolved-question");
         if (!Question && !Limitation) return Result("no-signal", "no-wording-signal");
         if (Request.Length == 0 || Request == "[withheld for privacy]") return Review("missing-request");
         if (Called("ha_locate_tracker") && Asked(@"\b(?:where|locat\w*|find|tracker)\b")

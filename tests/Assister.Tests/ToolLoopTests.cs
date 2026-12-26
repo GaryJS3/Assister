@@ -8,6 +8,25 @@ namespace Assister.Tests;
 
 public sealed class ToolLoopTests
 {
+    [Theory]
+    [InlineData("I couldn't talk about it at the time.", "personal story")]
+    [InlineData("What could ten cents buy?", "hypothetical price")]
+    [InlineData("What can I buy for $200?", null)]
+    [InlineData("Who was the inventor in the story?", "one useful clue")]
+    [InlineData("What could I buy for a birthday?", null)]
+    [InlineData("What was the first moon landing?", null)]
+    public async Task GeneralRepliesUseTheRelevantGroundingInstruction(string Question, string? Instruction)
+    {
+        var Registry = new ToolRegistry([new FakeTool()]);
+        var Model = new FakeModel();
+        Model.Responses.Enqueue(new("An answer.", [], "stop"));
+        var Loop = new ToolLoop(Model, Registry, new(Registry), new ConfigurationBuilder().Build());
+        await Loop.RespondAsync(new(Question), [], default);
+        var Content = Model.Requests.Single().Messages.Last().Content;
+        if (Instruction == null) Assert.Equal(Question, Content);
+        else Assert.Contains(Instruction, Content);
+    }
+
     [Fact]
     public async Task RegisteredContributorOffersAnAdditionalToolWithoutChangingTheLoop()
     {
