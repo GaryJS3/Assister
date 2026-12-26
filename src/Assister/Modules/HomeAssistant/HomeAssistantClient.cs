@@ -100,10 +100,11 @@ public sealed class HomeAssistantClient(IConfiguration Configuration, HomeAssist
             }
             finally
             {
+                // Readers observing the disconnection must also see a stale snapshot.
+                Cache.SetStale(true);
                 Volatile.Write(ref ConnectionStatus, "Unavailable");
                 PendingReceive = null;
                 FailRebuild();
-                Cache.SetStale(true);
             }
             await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, Math.Min(Attempt++, 5)))) + TimeSpan.FromMilliseconds(Random.Shared.Next(250)), StoppingToken);
         }

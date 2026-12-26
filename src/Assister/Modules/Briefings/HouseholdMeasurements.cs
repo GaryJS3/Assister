@@ -19,6 +19,13 @@ public sealed class HouseholdMeasurements(HomeAssistantStateCache Cache, ToolBro
         @"^which rooms are (?:warmer|hotter) than (?<limit>-?\d{1,3}(?:\.\d+)?)(?: degrees?)?(?: (?<unit>fahrenheit|celsius))?$", RegexOptions.NonBacktracking);
     private static readonly Regex Garage = new(
         @"^has the garage door been open for (?:more than |over )?(?<minutes>\d{1,3}|ten|five|fifteen|thirty) minutes$", RegexOptions.NonBacktracking);
+    private const string Room = @"(?:(?:the|my|our) )?(?<room>[\p{L}\d]+(?: [\p{L}\d]+){0,3})";
+    private static readonly Regex TemperatureExtreme = new(
+        @"^(?:(?:what was|what is|whats|when was|what has been) (?:the )?(?<stat>highest|lowest|maximum|minimum|hottest|coldest) " +
+        @"(?:" + Room + @" temperature|(?:temperature |its been )?in " + Room + @")" +
+        @"|when was it (?:the )?(?<stat>hottest|coldest) in " + Room +
+        @"|how (?<stat>hot|cold) (?:(?:did it get|has it been) in " + Room + @"|did " + Room + @" get|has " + Room + @" been)) " +
+        @"(?<period>today|this week|(?:in |over )?the (?:last|past) hour)$", RegexOptions.NonBacktracking);
     private static NativeModuleResult Missing(string Source) => new($"I couldn't verify {Source}.", "unavailable");
 
     private static bool Comparable(string Period, string Prior) => (Period, Prior) is
@@ -101,9 +108,54 @@ public sealed class HouseholdMeasurements(HomeAssistantStateCache Cache, ToolBro
             FormattableString.Invariant($" That's {Math.Abs(Current - Previous):0.###} kilowatt-hours {Direction} than {PreviousLabel}.")), "succeeded");
     }
 
+    internal static bool IsRoomHistory(string Words) => TemperatureExtreme.IsMatch(Words);
+
+    private async Task<NativeModuleResult?> RoomHistoryAsync(UserRequest Request, Match Match, DateTimeOffset Now,
+        TimeZoneInfo Zone, string? Preferred, CancellationToken Token)
+    {
+        var RoomName = Match.Groups["room"].Value;
+        var Id = Configuration["Briefings:Rooms:" + RoomName]?.Trim();
+        if (string.IsNullOrEmpty(Id)) return null;
+        var Snapshot = Cache.Snapshot();
+        var Sensor = Snapshot.Entities.FirstOrDefault(E => E.EntityId == Id);
+        var Period = Match.Groups["period"].Value;
+        var Hour = Period.EndsWith("hour", StringComparison.Ordinal);
+        var Label = Hour ? "in the last hour" : Period;
+        var MissingReading = Missing($"the {RoomName} temperature {Label}");
+        if (Snapshot.IsStale || Sensor is not { Domain: "sensor", IsTemperature: true }) return MissingReading;
+
+        // A rolling hour is elapsed time, even over a clock change. Calendar periods start at local midnight.
+        var Start = Hour ? Now.AddHours(-1) : Range(Period, Now, Zone, false).Start;
+        if (Start >= Now) return MissingReading;
+        var Context = new ToolExecutionContext(Request, [], RunTracing.RunId);
+        var Found = await ReadAsync(Broker, Context, "ha_search", new { query = Id, domains = new[] { "sensor" } }, Token);
+        if (Found.ValueKind != JsonValueKind.Array || !Found.EnumerateArray().Any(E => E.GetProperty("entity_id").GetString() == Id))
+            return MissingReading;
+        var Rows = await ReadAsync(Broker, Context, "ha_get_history", new { entity_ids = new[] { Id }, start = Start, end = Now }, Token);
+        if (Rows.ValueKind != JsonValueKind.Array || Rows.GetArrayLength() != 1) return MissingReading;
+        var Row = Rows[0];
+        var Stat = Match.Groups["stat"].Value is "lowest" or "minimum" or "coldest" or "cold" ? "minimum" : "maximum";
+        if (Row.GetProperty("entity_id").GetString() != Id || Row.GetProperty("start").GetDateTimeOffset() != Start ||
+            Row.GetProperty("end").GetDateTimeOffset() != Now || Row.GetProperty("unit").GetString() is not ("°C" or "°F") ||
+            !Row.TryGetProperty(Stat, out var Reading) || Reading.ValueKind != JsonValueKind.Number ||
+            !Reading.TryGetDecimal(out var Value) || Value is < -500 or > 500) return MissingReading;
+        var From = Row.GetProperty("unit").GetString()![1..];
+        var To = Preferred is "C" or "F" ? Preferred : From;
+        var When = "";
+        // HA includes the initial state at the boundary. It does not say when that value was reached.
+        if (Row.TryGetProperty(Stat + "_at", out var Peak) && Peak.ValueKind == JsonValueKind.String &&
+            Peak.TryGetDateTimeOffset(out var Stamp) && Stamp > Start && Stamp <= Now)
+            When = " at " + TimeZoneInfo.ConvertTime(Stamp, Zone).ToString(
+                Period == "this week" ? "h:mm tt 'on' dddd" : "h:mm tt", CultureInfo.InvariantCulture);
+        else if (Match.Value.StartsWith("when ", StringComparison.Ordinal)) When = ". I couldn't verify the exact time";
+        return new(FormattableString.Invariant($"The {Stat} {RoomName} temperature {Label} was {ConvertTemperature(Value, From, To):0.#} degrees {(To == "F" ? "Fahrenheit" : "Celsius")}{When}."), "succeeded");
+    }
+
     public async Task<NativeModuleResult?> TryHandleAsync(UserRequest Request, DateTimeOffset Now, TimeZoneInfo Zone, CancellationToken Token, string? Preferred = null)
     {
         var Text = LanguageParser.Normalize(Request.Message);
+        var Extreme = TemperatureExtreme.Match(Text.Replace("'", "").Replace("’", ""));
+        if (Extreme.Success) return await RoomHistoryAsync(Request, Extreme, Now, Zone, Preferred, Token);
         var Match = Energy.Match(Text);
         if (Match.Success)
         {

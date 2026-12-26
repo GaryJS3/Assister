@@ -10,6 +10,8 @@ delivery disabled. On Office, start a new topic with “Hey Jarvis.”
 | --- | --- |
 | “What lights are still on?” | Reporting Home Assistant lights. The answer warns if some lights are unavailable. |
 | “Which rooms are warmer than 75 degrees?” | Configured room sensors, in the preferred unit unless the question specifies one. |
+| “What was the maximum office temperature in the last hour?” | The configured Office sensor over the preceding 60 minutes. |
+| “When was it the hottest in my office this week?” | Readings since Monday at local midnight. Ask about today for readings since local midnight. A value carried into the period has no verified peak time. |
 | “Has the garage door been open for more than ten minutes?” | The configured door's current state and last change time. |
 | “How much power did we use yesterday?” | Increase in the configured consumption meter for the local day. |
 | “Compare electricity usage today with yesterday.” | Consumption through the same local time on both days. |
@@ -19,7 +21,7 @@ delivery disabled. On Office, start a new topic with “Hey Jarvis.”
 
 Preferences persist in `BriefingPreferences` per satellite or rich-client conversation route.
 Anyone using that speaker shares its choice. Temperature preferences apply to direct current
-sensor reads, room thresholds and briefings. Other historical and general model answers use
+sensor reads, room thresholds, configured room highs and lows, and briefings. Other historical and general model answers use
 their existing units.
 
 ## Configuration

@@ -60,7 +60,8 @@ public sealed class DailyBriefing(LocalStore Store, HouseholdMeasurements Measur
         if (Words is "whats my day looking like" or "what is my day looking like" or "how does my day look" or
             "give me my daily briefing" or "give me my morning briefing" or "morning briefing" or "daily briefing")
             return await BuildAsync(Request, Now, Token);
-        var UnitChoice = Words.StartsWith("which rooms ") ? await PreferredUnitAsync(Request.SatelliteId, Token) : null;
+        var UnitChoice = Words.StartsWith("which rooms ") || HouseholdMeasurements.IsRoomHistory(Words)
+            ? await PreferredUnitAsync(Request.SatelliteId, Token) : null;
         return await Measurements.TryHandleAsync(Request, Now, Zone, Token, UnitChoice);
     }
 

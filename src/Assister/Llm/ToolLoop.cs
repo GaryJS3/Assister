@@ -24,6 +24,9 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             .Any(Word => Text.Contains(Word, StringComparison.OrdinalIgnoreCase));
         var CurrentControl = ControlRequest.Parse(Request.Message, DeviceContext);
         var Control = CurrentControl is not null;
+        // A fragment or interrupted command may suggest a device without authorizing a write.
+        // Hold its reply until we can check it against this turn's receipts.
+        var CheckDeviceReply = !Control && DeviceReplyPolicy.MightReferToControl(Text);
         var Memory = Text.Contains("remember", StringComparison.OrdinalIgnoreCase) || Text.Contains("memory", StringComparison.OrdinalIgnoreCase)
             || Text.Contains("forget", StringComparison.OrdinalIgnoreCase)
             || Regex.IsMatch(Request.Message, @"\b(?:my|mine|prefer|preference|favorite|favourite)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -149,6 +152,7 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
             using var ModelOutput = Round.ModelOutput(Index + 1, CancellationToken);
             LlmResponse Response;
             var CanSpeak = OnText is not null && (RoundTools.Length == 0 || Choice == "none")
+                && (!CheckDeviceReply || ControlConfirmed)
                 && (!(Control || ControlAttempted || SearchFailed) || ControlConfirmed)
                 && (RequiredDataTool is null || DataConfirmed || DataUnavailable)
                 && (ReminderMutation is null || ReminderConfirmed) && (!CalendarChangeRequested || CalendarChangeConfirmed);
@@ -215,6 +219,9 @@ public sealed class ToolLoop(ILanguageModel Model, ToolRegistry Registry, ToolBr
                     if (DeviceContext is not null) { DeviceContext.References = []; }
                     throw new DeviceSearchFailedException();
                 }
+                if (CheckDeviceReply && !Control && !ControlConfirmed && !CalendarChangeConfirmed
+                    && DeviceReplyPolicy.ClaimsAction(Response.Content))
+                    throw new ControlNotConfirmedException("I couldn't confirm a device change. Please repeat the full command with the device name.");
                 var Answer = ControlPrecondition && !ControlConfirmed ? Response.Content?.Contains('?') == true ? Response.Content
                         : CurrentControl?.Action == "set_fan_speed" ? "Which fan should I change, and what speed percentage would you like?"
                         : CurrentControl?.Action == "set_brightness" ? "Which lights should I change, and what brightness percentage would you like?"
