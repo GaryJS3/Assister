@@ -32,6 +32,8 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("Could you repeat that?")]
     [InlineData("I'm here. What light would you like me to change?")]
     [InlineData("Sure. What room did you mean?")]
+    [InlineData("I'm still not following what you'd like me to do. Could you tell me more?")]
+    [InlineData("Got it. What would you like to do in the office?")]
     public async Task MissingInformationIsReportedAsClarification(string Reply)
     {
         var (Result, Spoken) = await AskAsync("The lamp, please.", Reply);
@@ -45,6 +47,9 @@ public sealed class ModelReplyOutcomeTests
     [InlineData("I couldn't retrieve the forecast. Would you like me to try again?", "unavailable")]
     [InlineData("I’m sorry, but I can’t access the weather station right now.", "unavailable")]
     [InlineData("Hourly forecasts are unavailable.", "unavailable")]
+    [InlineData("I don't have a rain forecast available from your station. It's cloudy now.", "unavailable")]
+    [InlineData("The lights are on, but I can't see their brightness level. Would you like me to set them to 50%?", "unavailable")]
+    [InlineData("I don't have a list of invitations to reference. Were you thinking of an earlier conversation?", "unavailable")]
     [InlineData("I'm unable to reach the provider.", "unavailable")]
     [InlineData("I could not verify the readings.", "unavailable")]
     [InlineData("I don't have a reminder tool available right now, so I can't cancel anything.", "unavailable")]
@@ -81,6 +86,8 @@ public sealed class ModelReplyOutcomeTests
     [Theory]
     [InlineData("Here. That's easier, right? There you go.", "I can't help with that.", "ambiguous")]
     [InlineData("Okay. That's easier. Here you are.", "I'm sorry, but I can't do that. Is there anything else you'd like to do?", "ambiguous")]
+    [InlineData("Here. That's easier. Here you are.", "I'm sorry, but I can't do that. Is there something else you'd like to do?", "ambiguous")]
+    [InlineData("Here. That's easier. Please help me.", "I can't do that. Is there something else I can do?", "unmatched")]
     [InlineData("Okay. That's easier. Can you help me?", "I can't help with that.", "unmatched")]
     [InlineData("Okay. That's easier. Here you are.", "I can't do that. I don't have permission.", "unmatched")]
     public async Task AskWhoWasAddressedOnlyForDialogueWithAnUnexplainedRefusal(string Input, string Reply, string Outcome)

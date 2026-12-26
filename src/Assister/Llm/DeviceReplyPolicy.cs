@@ -16,6 +16,8 @@ internal static class DeviceReplyPolicy
         bool Matches(string Pattern) => Regex.IsMatch(Text, Pattern, Options);
         if (Matches(@"\bi(?:'m| am) not sure (?:what|who|where|when|which|how|if|i|you)\b")
             || Matches(@"\bi (?:didn't|did not|don't|do not) (?:understand|catch|follow)\b")
+            || Matches(@"\bi(?:'m| am) (?:still )?not (?:following|understanding) (?:you|what|which|who|where|how)\b")
+            || Matches(@"^(?:okay|ok|got it|sure)[.!,]\s+what would you like (?:me )?to do (?:in|with|about|to)\b[^?]*\?")
             || Matches(@"\b(?:could|can|would) you (?:please )?(?:clarify|rephrase|specify|repeat|say that again|tell me (?:what|which|where|when)|give me (?:a (?:bit|little) )?more (?:context|detail))\b")
             || Matches(@"\bplease (?:clarify|rephrase|specify|repeat|choose|select|provide (?:a|the|more|your)|tell me (?:what|which|when|where))\b")
             || Matches(@"\bi (?:still )?need to know (?:what|which|when|where|how|the)\b")
@@ -32,6 +34,9 @@ internal static class DeviceReplyPolicy
         if (Matches(Opening + @"(?:i (?:can't|cannot|can not|couldn't|could not|was unable to|am unable to|failed to)|i'm unable to)\b")
             || Matches(Opening + @"i (?:don't|do not) (?:know|have (?:specific |verified )?information (?:about|on))\b[^.!?]*(?:who|when|where|what|how)\b")
             || Matches(Opening + @"i (?:don't|do not) have (?:access|(?:any |the |that )?(?:information|data|permission))\b")
+            || Matches(Opening + @"i (?:don't|do not) have (?:a |the |any )?(?:[a-z]+ ){0,3}(?:forecast|reading|measurement)s? available\b")
+            || Matches(Opening + @"i (?:don't|do not) have (?:a |the )?list of [^.!?]+ to (?:check|reference|consult)\b")
+            || Matches(@"\bbut i (?:can't|cannot|couldn't) (?:see|read|verify|confirm) (?:its|their|the) (?:current )?(?:brightness|temperature|humidity|power|volume|state)\b")
             || Matches(Opening + @"i (?:don't|do not) have [^.!?]+\btool(?:s| calls)? available\b")
             || Matches(@"\bi (?:don't|do not) have (?:a |the |any )?(?:[a-z]+ ){0,3}tools? to \w+")
             || Matches(@"\b(?:there(?:'s| is) no (?:historical|history|temperature|solar) data available|i'm not finding [^.!?]+\bso i can't (?:report|calculate|retrieve))\b")
@@ -75,7 +80,7 @@ internal static class DeviceReplyPolicy
         Regex.IsMatch(Request.Trim(), @"^(?:here|there|well|oh|yeah|okay|wait)[.!?]\s+.+[.!?]\s+.+", Options)
         && !Regex.IsMatch(Request, @"\b(?:jarvis|assister|please|(?:can|could|will|would) you|help me|tell me|show me|remind|announce|broadcast)\b", Options)
         && Regex.IsMatch(Reply.Trim().Replace('’', '\''),
-            @"^(?:(?:i'm )?sorry[,!.\s]+(?:but )?)?i (?:can't|cannot) (?:do that|help with that)\.?(?: is there anything else [^?]*\?)?$", Options);
+            @"^(?:(?:i'm |i am )?sorry[,!.\s]+(?:but )?)?i (?:can't|cannot) (?:do that|help with that)\.?(?: is there (?:anything|something) else [^.!?]*\?)?$", Options);
 
     internal static bool MightReferToControl(string Request) => Regex.IsMatch(Request,
         @"\b(?:lights?|lamps?|fans?|switch(?:es)?|brightness|volume)\b|\b(?:set|dim|turn|adjust|change)\b[^.!?]*(?:\d\s*(?:%|percent\b)|\b(?:on|off)\b)", Options);
