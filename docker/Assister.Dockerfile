@@ -20,6 +20,9 @@ RUN dotnet publish tools/Assister.ServiceProbe/Assister.ServiceProbe.csproj -c R
 RUN for dir in /app /probe; do \
         test -s "$dir/libonnxruntime.so" && test -s "$dir/libe_sqlite3.so" && test ! -d "$dir/runtimes" || exit 1; \
     done
+# Publishing can preserve owner-only permissions from a private build context.
+# Normalize the published files before copying them into the runtime layers.
+RUN chmod -R u=rwX,go=rX /app /probe
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 USER root
@@ -27,12 +30,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 RUN mkdir /data && chown app:app /data
 WORKDIR /app
 ADD --chmod=0444 --checksum=sha256:2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx /app/models/smart-turn-v3.2-cpu.onnx
-COPY licenses/SMART-TURN.txt /app/models/LICENSE.txt
+COPY --chmod=0444 licenses/SMART-TURN.txt /app/models/LICENSE.txt
 COPY --from=build /app .
 COPY --from=build /probe /probe
 RUN chmod 0755 /app/models
 ENV ASPNETCORE_HTTP_PORTS=8080 Assister__DataPath=/data
 USER app
-RUN test -r /app/models/smart-turn-v3.2-cpu.onnx
+RUN test -r /app/models/smart-turn-v3.2-cpu.onnx && \
+    test -r /app/appsettings.json && test -r /app/Assister.dll && \
+    test -r /probe/Assister.ServiceProbe.dll && \
+    test -z "$(find /app /probe ! -readable -print -quit)"
 EXPOSE 8080 8082
 ENTRYPOINT ["dotnet", "Assister.dll"]
