@@ -12,6 +12,14 @@ namespace Assister.Tests;
 public sealed class DeviceReplyPolicyTests
 {
     [Theory]
+    [InlineData("Anything else?\tDone.", true)]
+    [InlineData("Hello!\u00a0 I turned the lights on.", true)]
+    [InlineData("Thanks\r\n\r\nI’ve switched the lights off.", true)]
+    [InlineData("At 3.5 percent. Shall I turn it up?", false)]
+    public void ChecksClaimsAfterPunctuationAndLineBreaks(string Reply, bool Expected)
+        => Assert.Equal(Expected, DeviceReplyPolicy.ClaimsAction(Reply, true));
+
+    [Theory]
     [InlineData("Set kitchen sink to 10% I was going to say...", "Setting kitchen sink light to 10 percent.")]
     [InlineData("The light in the hall.", "Done.")]
     [InlineData("Hey helper, set kitchen lights to off.", "Done.")]

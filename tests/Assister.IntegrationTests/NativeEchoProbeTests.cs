@@ -10,6 +10,7 @@ using Assister.Voice;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace Assister.IntegrationTests;
 
@@ -221,8 +222,13 @@ public sealed class NativeEchoProbeTests
         var Epoch = Ack.GetProperty("epoch").GetString();
         Assert.False(string.IsNullOrEmpty(Epoch));
         await Read();
+        var Ready = new DataLinkReady();
+        Host.Services.GetRequiredService<ILoggerFactory>().AddProvider(Ready);
         using var Data = await Client.ConnectAsync(new("wss://localhost/data"), Token);
         await Send(Data, new { type = "identify", device_id = "office", epoch = Scenario == "stale" ? "old" : Epoch });
+        // The two sockets are independent. Completing the client write does
+        // not guarantee the server has attached the data channel to this epoch.
+        if (Scenario != "stale") await Ready.Attached.Task.WaitAsync(Token);
         await Send(Control, new { type = "mute_state", muted = false });
         await Send(Control, new { type = "listen_state", state = "local" });
         await Read();
@@ -598,6 +604,19 @@ public sealed class NativeEchoProbeTests
             var Bytes = new byte[4096];
             var Reply = await Control.ReceiveAsync(Bytes.AsMemory(), Token);
             return JsonSerializer.Deserialize<JsonElement>(Bytes.AsSpan(0, Reply.Count));
+        }
+    }
+
+    private sealed class DataLinkReady : ILoggerProvider, ILogger
+    {
+        public TaskCompletionSource Attached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ILogger CreateLogger(string CategoryName) => this;
+        public void Dispose() { }
+        public bool IsEnabled(LogLevel Level) => Level == LogLevel.Information;
+        public IDisposable? BeginScope<TState>(TState State) where TState : notnull => null;
+        public void Log<TState>(LogLevel Level, EventId Id, TState State, Exception? Error, Func<TState, Exception?, string> Format)
+        {
+            if (Format(State, Error) == "Confirmed wake data link ready") Attached.TrySetResult();
         }
     }
 

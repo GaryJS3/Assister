@@ -108,12 +108,27 @@ internal static class DeviceReplyPolicy
     internal static bool AsksAboutLastAction(string Request) => Regex.IsMatch(Request.Trim().Replace('’', '\''),
         @"^(?:why )?was(?:n't)? (?:it|that|the (?:last )?(?:command|action|change)) (?:not )?(?:authori[sz]ed|confirmed|blocked|rejected|successful)[.?!]*$", Options);
 
+    // A single pass keeps checking later sentences even when a busy host
+    // would exhaust the wall-clock budget for a timed regular expression.
+    private static IEnumerable<string> Statements(string Reply)
+    {
+        var Start = 0;
+        for (var Index = 0; Index < Reply.Length; Index++)
+        {
+            if (Reply[Index] != '\n' && !(Index > 0 && Reply[Index - 1] is '.' or '!' or '?' && char.IsWhiteSpace(Reply[Index])))
+                continue;
+            if (Index > Start) yield return Reply[Start..Index];
+            Start = Index + 1;
+        }
+        if (Start < Reply.Length) yield return Reply[Start..];
+    }
+
     internal static bool ClaimsAction(string? Reply, bool IncludeAcknowledgement)
     {
         if (string.IsNullOrWhiteSpace(Reply)) return false;
         // A follow-up question cannot turn an unsupported confirmation into a
         // clarification. Check each statement, including claims after a preamble.
-        foreach (var Sentence in Regex.Split(Reply.Replace('’', '\''), @"(?<=[.!?])\s+|\n+", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+        foreach (var Sentence in Statements(Reply.Replace('’', '\'')))
         {
             var Text = Sentence.Trim().Trim('*').TrimEnd('.', '!');
             bool Matches(string Pattern) => Regex.IsMatch(Text, Pattern, Options);
