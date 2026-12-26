@@ -16,6 +16,19 @@ public sealed class DeviceFollowUpTests
     private const string Correct = "Actually, can you set it to 50%?";
 
     [Theory]
+    [InlineData("Acknowledge.")]
+    [InlineData("Dismiss the alert.")]
+    [InlineData("Please acknowledge the timer.")]
+    public async Task AnUnmatchedAlertCommandDoesNotFallThroughToChat(string Message)
+    {
+        var House = new Home();
+        var Answer = await House.Send(Message);
+        Assert.Equal("unavailable", Answer.Outcome);
+        Assert.Equal("satellite-acknowledgement", Answer.HandledBy);
+        Assert.Empty(House.Calls);
+    }
+
+    [Theory]
     [InlineData("Set kitchen sink to 10% I have to think, like...")]
     [InlineData("Can you set the sink light to 10 percent? I was going to say...")]
     [InlineData("Set it to 10%. If it is dark.")]

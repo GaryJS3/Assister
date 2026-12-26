@@ -77,7 +77,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (Satellites is not null && await Satellites.AcknowledgeAsync(Request.SatelliteId, Request.Message, CancellationToken))
             return Result("Acknowledged.", "succeeded", "satellite-acknowledgement");
         if (Assister.Satellites.AlertDismissal.IsExplicitDismissal(Request.Message))
-            return Result("I could not find a unique ringing alert with that name.", "unavailable", "satellite-acknowledgement");
+            return Result("I couldn't match that to a single ringing alert.", "unavailable", "satellite-acknowledgement");
         // A polite decline is not a new command. In particular, never let the
         // model repeat a reminder creation from the preceding turn.
         if (LiveSessionRules.Normalize(Request.Message) is "no thank you" or "no thanks")
@@ -89,13 +89,13 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             @"^(?:set|turn|switch|adjust|change|cancel|schedule|create|remind)\b.+\?\s+(?:no|never mind|nevermind|don't|do not)$",
             System.Text.RegularExpressions.RegexOptions.NonBacktracking))
             return Result("Okay. I didn't make that change.", "cancelled", "clarification");
-        if (Announcements is not null && await Announcements.TryHandleResultAsync(Request, DeviceContext, CancellationToken) is { } Announcement)
-            return Result(Announcement.Response, Announcement.Outcome, "satellite-announcement");
         if (StopCommands.IsStop(Request.Message))
         {
             var Stopped = Satellites is not null && await Satellites.StopAsync(Request.SatelliteId, CancellationToken);
             return Result(Stopped ? "Stopped." : "There is no connected satellite to stop.", Stopped ? "succeeded" : "unavailable", "satellite-stop");
         }
+        if (Announcements is not null && await Announcements.TryHandleResultAsync(Request, DeviceContext, CancellationToken) is { } Announcement)
+            return Result(Announcement.Response, Announcement.Outcome, "satellite-announcement");
         if (System.Text.RegularExpressions.Regex.IsMatch(Request.Message.Trim(), @"^(?:please )?snooze\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100)))
         {
@@ -113,6 +113,11 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             return Result(TimerResponse.Response, TimerResponse.Outcome, "timer");
         if (Briefing != null && await Briefing.TryHandleAsync(Request, DateTimeOffset.UtcNow, CancellationToken) is { } Home)
             return Result(Home.Response, Home.Outcome, "household");
+        if (RoomLightInventory.TryRead(Request.Message, Cache, DeviceContext) is { } Inventory)
+        {
+            Resolution = Inventory.Resolution;
+            return Result(Inventory.Response, Inventory.Outcome);
+        }
         var VolumeCommand = System.Text.RegularExpressions.Regex.Match(LanguageParser.Normalize(Request.Message),
             @"^(?:(?:set|turn|change) (?:the )?)?volume(?: (?:to|at))? (?<level>-?\d{1,3})(?<percent>\s*(?:percent|%))?$",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -222,6 +227,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         if (DevicePrompt is { References.Length: > 1 } && CurrentControl is null && LanguageParser.Normalize(Request.Message) is "on" or "off")
         {
             DeviceContext!.References = DevicePrompt.References;
+            DeviceContext.SelectedLightRoom = DevicePrompt.SelectedLightRoom;
             DeviceContext.UpdatedAt = DevicePrompt.UpdatedAt;
             return Result("Which devices should I change? Please name them or say both.", "ambiguous", "clarification");
         }

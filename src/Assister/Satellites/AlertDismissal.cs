@@ -16,8 +16,8 @@ internal sealed record AlertDismissal(string? Kind = null, string? Name = null)
         Regex.Replace(Text.ToLowerInvariant(), @"[^\p{L}\p{N}]+", " ").Trim();
 
     public static bool IsExplicitDismissal(string Text) =>
-        Regex.IsMatch(Normalize(Text), @"^(?:please )?(?:dismiss|acknowledge) .+") &&
-        Parse(Text) is { Name: not null } or { Kind: not null };
+        Regex.IsMatch(Normalize(Text), @"^(?:hey jarvis )?(?:please )?(?:dismiss|acknowledge)(?: |$)") &&
+        Parse(Text) != null;
 
     public static AlertDismissal? Parse(string Text)
     {

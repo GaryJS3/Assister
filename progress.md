@@ -11,6 +11,11 @@ no transcript. The three previously failed device requests now ask for a complet
 command. A spoken choice can include its room even if the registry omits it.
 Questions about a prior action use the matching confirmation record. Empty
 forecasts and history windows without measurements cannot establish a reading.
+Room light lists come from assigned Home Assistant entities. Follow-ups can
+use the list only if it was complete. Repeated cancellations and an explicit
+retraction after a sentence stop the request before dispatch. Acknowledging
+an alert requires a matching alert. For an unqualified question about how hot
+or cold a configured room got, the answer states that it covers today.
 
 The controller keeps frequently used regex patterns in a bounded cache. Five
 local replays of the same 250 inputs produced identical results. The two runs

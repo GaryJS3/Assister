@@ -108,7 +108,16 @@ public sealed class HouseholdMeasurements(HomeAssistantStateCache Cache, ToolBro
             FormattableString.Invariant($" That's {Math.Abs(Current - Previous):0.###} kilowatt-hours {Direction} than {PreviousLabel}.")), "succeeded");
     }
 
-    internal static bool IsRoomHistory(string Words) => TemperatureExtreme.IsMatch(Words);
+    // For an unqualified "how hot did it get", report today's local window
+    // explicitly. Match the original first so a stated period always wins.
+    private static Match RoomHistory(string Words)
+    {
+        var Explicit = TemperatureExtreme.Match(Words);
+        return !Explicit.Success && (Words.StartsWith("how hot ") || Words.StartsWith("how cold "))
+            ? TemperatureExtreme.Match(Words + " today") : Explicit;
+    }
+
+    internal static bool IsRoomHistory(string Words) => RoomHistory(Words).Success;
 
     private async Task<NativeModuleResult?> RoomHistoryAsync(UserRequest Request, Match Match, DateTimeOffset Now,
         TimeZoneInfo Zone, string? Preferred, CancellationToken Token)
@@ -154,7 +163,7 @@ public sealed class HouseholdMeasurements(HomeAssistantStateCache Cache, ToolBro
     public async Task<NativeModuleResult?> TryHandleAsync(UserRequest Request, DateTimeOffset Now, TimeZoneInfo Zone, CancellationToken Token, string? Preferred = null)
     {
         var Text = LanguageParser.Normalize(Request.Message);
-        var Extreme = TemperatureExtreme.Match(Text.Replace("'", "").Replace("’", ""));
+        var Extreme = RoomHistory(Text.Replace("'", "").Replace("’", ""));
         if (Extreme.Success) return await RoomHistoryAsync(Request, Extreme, Now, Zone, Preferred, Token);
         var Match = Energy.Match(Text);
         if (Match.Success)

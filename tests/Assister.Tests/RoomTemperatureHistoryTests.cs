@@ -22,6 +22,7 @@ public sealed class RoomTemperatureHistoryTests
     private const string Mapped = "sensor.desk_probe";
 
     [Theory]
+    [InlineData("How hot did it get in my office?", "2025-01-15T05:00:00Z")]
     [InlineData(Maximum, "2025-01-15T23:40:00Z")]
     [InlineData(Today, "2025-01-15T05:00:00Z")]
     [InlineData(Hottest, "2025-01-13T05:00:00Z")]
@@ -32,6 +33,7 @@ public sealed class RoomTemperatureHistoryTests
         var Result = await App.Ask(Question, Now);
         Assert.Equal("succeeded", Result!.Outcome);
         Assert.Contains("75 degrees Fahrenheit", Result.Response);
+        if (Question == "How hot did it get in my office?") Assert.Contains("today", Result.Response);
         if (Question == Hottest) Assert.Contains("7:17 PM", Result.Response);
         Assert.Equal((Instant(Start), Now), Assert.Single(App.History.Reads));
     }
@@ -90,6 +92,7 @@ public sealed class RoomTemperatureHistoryTests
     }
 
     [Theory]
+    [InlineData("How hot did it get in my office yesterday?")]
     [InlineData("How hot has it been in my kitchen today?")]
     [InlineData("What was the maximum bedroom temperature in the last hour?")]
     [InlineData("What was the average office temperature in the last hour?")]
