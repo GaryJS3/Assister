@@ -133,6 +133,18 @@ public sealed class CalendarReadEvidenceTests
         Assert.Contains("Which date", Result.Response);
     }
 
+    [Theory]
+    [InlineData("You have one calendar on the Home account. What time range would you like to see events for — today, this week, or next week?")]
+    [InlineData("You have no appointments. Which date should I check?")]
+    public async Task CalendarIntroductionDoesNotHideADateQuestionOrVerifyEvents(string Reply)
+    {
+        var App = new Fixture(new Tool("calendar_list", List), new Tool("calendar_events", Page));
+        App.Call("calendar_list");
+        App.Answer(Reply);
+        var Result = await App.Ask("What calendar events do I have?");
+        Assert.Equal(("Which date or time range should I check?", "ambiguous"), Result);
+    }
+
     [Fact]
     public async Task EventListingCanUseAccountAndEventResultsButOffersNoWrites()
     {

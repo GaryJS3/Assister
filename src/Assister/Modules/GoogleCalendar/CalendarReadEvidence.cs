@@ -91,6 +91,16 @@ internal sealed class CalendarReadEvidence(bool ListCalendars)
         if (Answer != null && Regex.IsMatch(Answer.Trim(),
             @"^(?:which|what) (?:calendar|account|day|week|month|date|time|period|range)\b[^.?!]*\?$", Options))
             return (Answer, "ambiguous");
+        // The model may introduce the calendar it just found before asking
+        // for a date. Keep the missing detail without repeating any unverified
+        // claims about appointments or exposing account identifiers.
+        if (Listed && !ListCalendars)
+        {
+            if (Answer != null && Regex.IsMatch(Answer.Trim(),
+                @"[.!?:]\s+(?:which|what) (?:day|week|month|date|time|period|range)\b[^.?!]*\?$", Options))
+                return ("Which date or time range should I check?", "ambiguous");
+            return ("I found your calendar, but I couldn't verify its events.", "unavailable");
+        }
         return (CannotRead, "unavailable");
     }
 }
