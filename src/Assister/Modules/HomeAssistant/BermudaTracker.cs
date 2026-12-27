@@ -1,11 +1,16 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Assister.Intents;
 
 namespace Assister.Modules.HomeAssistant;
 
 public sealed record TrackerLocation(string EntityId, string Name, string? CurrentArea, string? LastSeenArea,
-    bool CurrentlySeen, DateTimeOffset? LastUpdatedAt, double? LastUpdatedSecondsAgo, string Response);
+    bool CurrentlySeen, DateTimeOffset? LastUpdatedAt, double? LastUpdatedSecondsAgo, string Response)
+{
+    internal LocatorPhone? Phone { get; init; }
+    public string? RingCommand => Phone?.RingCommand;
+}
 
 public static class BermudaTracker
 {
@@ -20,11 +25,26 @@ public static class BermudaTracker
         && (Role(Entity) == "area last seen" || Role(Entity).EndsWith(" area last seen", StringComparison.Ordinal));
     private static string Label(HomeAssistantEntity Entity) => Entity.DeviceName
         ?? Regex.Replace(Entity.Name, @"\s+Area$", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static string Key(string Name) => Normalize(Name).Replace(" ", "");
+    private static bool Matches(HomeAssistantEntity Entity, HashSet<string> Targets) =>
+        new[] { Entity.EntityId, Entity.Name, Label(Entity) }.Concat(Entity.Aliases).Any(Name =>
+            Targets.Contains(Key(Name)) || Targets.Contains(Key(Regex.Replace(Name, @"[ -]+Tracking$", "",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))));
+
     public static HomeAssistantEntity[] Find(HomeAssistantSnapshot Snapshot, string Query)
     {
-        var Target = Normalize(Assister.Intents.LanguageParser.Noun(Query)).Replace(" ", "");
-        return Snapshot.Entities.Where(IsArea).Where(Entity => new[] { Entity.EntityId, Entity.Name, Label(Entity) }
-            .Concat(Entity.Aliases).Any(Name => Normalize(Name).Replace(" ", "") == Target || Normalize(Regex.Replace(Name, @"[ -]+Tracking$", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))).Replace(" ", "") == Target)).ToArray();
+        var Target = LanguageParser.Noun(Query);
+        var Targets = Snapshot.Phones.Where(Phone => Phone.Tracker is not null && (Phone.Matches(Target) || Target == "phone"))
+            .Select(Phone => Key(Phone.Tracker!)).Append(Key(Target)).ToHashSet(StringComparer.Ordinal);
+        return Snapshot.Entities.Where(Entity => IsArea(Entity) && Matches(Entity, Targets)).ToArray();
+    }
+
+    private static LocatorPhone? PhoneFor(HomeAssistantSnapshot Snapshot, HomeAssistantEntity Entity)
+    {
+        // Search aliases can locate a tag, but cannot link it to a phone for a follow-up.
+        var Phones = Snapshot.Phones.Where(Phone => Phone.Tracker is { } Tracker
+            && (Tracker == Entity.EntityId || Key(Tracker) == Key(Label(Entity)))).ToArray();
+        return Phones is [var Phone] ? Phone : null;
     }
     private static string? Area(HomeAssistantEntity? Entity)
     {
@@ -51,7 +71,11 @@ public static class BermudaTracker
         // Report when the sensor supplying the location was updated, not when BLE detected the device.
         var LocationSensor = Last is not null ? LastAreas[0] : Entity;
         var Updated = Timestamp(Text(LocationSensor.State, "last_updated"), Now);
-        var Name = Label(Entity);
+        var Phone = PhoneFor(Snapshot, Entity);
+        var Name = Phone?.Name ?? Label(Entity);
+        var CanRing = Phone is not null && LocatorPhone.Resolve(Snapshot, Name).Entities is [var App]
+            && LocatorPhone.AvailableService(Snapshot, App) is not null
+            && Snapshot.Controls?.Inspect(Snapshot, [App]).BlockReason is null;
         var Response = Current is not null ? $"{Name}: currently in {Current}."
             : Text(Entity.State, "state") == "unavailable" ? $"{Name}: the tracker sensor is unavailable; its current location cannot be confirmed."
             : $"{Name}: no longer being seen in an area.";
@@ -59,7 +83,9 @@ public static class BermudaTracker
         else if (Current is null) { Response += " The last seen area is unavailable."; }
         Response += Updated is not null ? $" Last updated {Ago(Now - Updated.Value)}."
             : " The last update time is unavailable.";
+        if (CanRing) Response += $" You can say “{Phone!.RingCommand}”.";
         return new(Entity.EntityId, Name, Current, Last, Current is not null, Updated,
-            Updated is null ? null : (Now - Updated.Value).TotalSeconds, Response);
+            Updated is null ? null : (Now - Updated.Value).TotalSeconds, Response)
+            { Phone = CanRing ? Phone : null };
     }
 }

@@ -23,12 +23,17 @@ public sealed record HomeAssistantEntity(string EntityId, string Name, string? A
         && Modes.ValueKind == JsonValueKind.Array && Modes.EnumerateArray().Any(Mode => Mode.ValueKind == JsonValueKind.String
             && Mode.GetString() is "brightness" or "color_temp" or "hs" or "xy" or "rgb" or "rgbw" or "rgbww" or "white");
 }
-public sealed record HomeAssistantSnapshot(bool IsStale, IReadOnlyList<HomeAssistantEntity> Entities, JsonElement Services);
+public sealed record HomeAssistantSnapshot(bool IsStale, IReadOnlyList<HomeAssistantEntity> Entities, JsonElement Services)
+{
+    internal IReadOnlyList<LocatorPhone> Phones { get; init; } = [];
+    internal HomeAssistantControlPolicy? Controls { get; init; }
+}
 public sealed record HomeAssistantCacheStatus(bool IsStale, int EntityCount, long StateEventCount, DateTimeOffset? LastStateEventAt);
 
 public sealed class HomeAssistantStateCache(IConfiguration? Configuration = null)
 {
     internal HomeAssistantControlPolicy Controls { get; } = new(Configuration);
+    private readonly LocatorPhone[] Phones = LocatorPhone.Load(Configuration);
     private readonly object Gate = new();
     private Dictionary<string, HomeAssistantEntity> Entities = new();
     private HomeAssistantEntityIndex Index = new(default, default, default);
@@ -99,7 +104,7 @@ public sealed class HomeAssistantStateCache(IConfiguration? Configuration = null
             // Readers share an immutable view until an event or registry reload changes it.
             // State events resolve only the changed entity against the existing registry maps.
             SnapshotEntities ??= Array.AsReadOnly(Entities.Values.ToArray());
-            return new(IsStale, SnapshotEntities, Services);
+            return new(IsStale, SnapshotEntities, Services) { Phones = Phones, Controls = Controls };
         }
     }
 }

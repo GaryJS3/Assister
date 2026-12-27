@@ -9,6 +9,8 @@ public downloads and C# update helpers. See [client update host](docs/client-upd
 
 Local voice orchestration in C# and .NET 10. Deterministic intents precede LLM routing; Home Assistant tools are always available on the LLM path, with entity data retrieved on demand.
 
+[Find belongings and ring phones](docs/bermuda-trackers.md) with “Where are Gary's keys?”, “Find Meg's phone” or “Ring Gary's phone”. A location lookup stays silent until you ask for an alert.
+
 ## Current implementation
 
 Voice development follows the [RealTime architecture plan](docs/realtime-pipeline.md) and [progress log](docs/realtime-progress.md). TurnBased remains the default for managed transports. The [Office RealTime assistant](docs/office-assistant.md) has a dedicated, explicitly enabled device host and can perform real actions.

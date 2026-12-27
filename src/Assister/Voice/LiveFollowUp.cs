@@ -27,7 +27,7 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
         // offer after a complete answer should not open the longer choice window.
         var Clarify = Result.Outcome == "ambiguous" || Result is { Outcome: "succeeded", HandledBy: "language-model" }
             && Answer.EndsWith('?') && DeviceReplyPolicy.Outcome(Answer, Question) == "ambiguous";
-        var Command = Result.Outcome == "succeeded" && (Control ||
+        var Command = Result.Outcome == "succeeded" && (Control || Result.EntityIds.Any(Id => Id.StartsWith("notify.", StringComparison.Ordinal)) ||
             Result.HandledBy is "satellite-volume" or "satellite-announcement" or "satellite-acknowledgement" or "satellite-snooze" ||
             Result.HandledBy is "timer" or "reminder" && !Matches(Words, @"^(what|whats|how|list|show)\b"));
         var Fact = Result.HandledBy is "direct-intent" or "action-receipt" or "timer" ||
@@ -39,11 +39,13 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
         return new(Question, Answer, Kind, Seconds, Device)
         {
             Module = Result.HandledBy,
+            RingCommand = Result.RingCommand,
             LightInventory = RoomLightInventory.CanContinue(Question, Result)
         };
     }
 
     private string? Module { get; init; }
+    private string? RingCommand { get; init; }
     private bool LightInventory { get; init; }
 
     // Return a diagnostic reason for permitted continuations. Never send a rejected
@@ -103,8 +105,9 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
                 return "clarification-time";
         }
 
-        // Limit these read-only continuations to the controller's own grammar.
-        // A ring request can name a tracker but cannot authorize ringing it.
+        // The controller still requires the phone ID from the successful lookup.
+        if (RingCommand != null && (PhonePrompt.IsRingReference(Text) ||
+            LiveSessionRules.Normalize(IntentClassifier.Normalize(Text)) == LiveSessionRules.Normalize(RingCommand))) return "tracker-ring";
         if (LightInventory && RoomLightInventory.IsFollowUp(Text)) return "light-inventory";
         if (ConversationClarification.TrackerTarget(Text, Question) is { Length: > 0 } Target
             && !Matches(Target, @"\b(?:and|or|then)\b|[,;]")

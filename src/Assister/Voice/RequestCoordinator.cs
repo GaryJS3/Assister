@@ -31,6 +31,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         EntityResolutionResult? Resolution = null;
         DeviceContext?.Expire();
         var PreviousLevel = DeviceContext is { CanCorrectLevel: true } ? DeviceContext.RecentControl() : null;
+        var PhonePrompt = DeviceContext?.Phone;
         var DevicePrompt = DeviceContext?.TakeDevicePrompt();
         var PreviousRejection = DeviceContext?.LastControlRejection;
         var TimerChoices = DeviceContext?.TimerChoices;
@@ -42,8 +43,13 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             DeviceContext.ReminderTime = null;
             DeviceContext.LastControlRejection = null;
         }
-        RequestResult Result(string Text, string Outcome, string HandledBy = "direct-intent")
+        RequestResult Result(string Text, string Outcome, string HandledBy = "direct-intent", LocatorPhone? Phone = null)
         {
+            if (DeviceContext != null && Phone != null)
+            {
+                DeviceContext.Phone = new([Phone.EntityId], false);
+                DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
+            }
             // A partial tool sequence can leave a receipt even though the turn failed.
             if (DeviceContext is not null && Outcome != "succeeded") { DeviceContext.CanCorrectLevel = false; }
             var Spoken = VoiceFormatter.Format(Text);
@@ -56,7 +62,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             RunTracing.Response(Text, Spoken, Outcome, HandledBy, Request.ConversationId);
             Logger.LogInformation("Request completed: {Outcome}, {DurationMilliseconds} ms.", Outcome, Clock.Elapsed.TotalMilliseconds);
             return new(Text, Request.ConversationId, HandledBy, TraceId, Outcome,
-                Resolution?.Entities.Select(Entity => Entity.EntityId).ToArray() ?? [], Resolution?.Confidence, Clock.Elapsed.TotalMilliseconds, Spoken);
+                Resolution?.Entities.Select(Entity => Entity.EntityId).ToArray() ?? [], Resolution?.Confidence, Clock.Elapsed.TotalMilliseconds, Spoken)
+                { RingCommand = Phone?.RingCommand };
         }
 
         if (string.IsNullOrWhiteSpace(Request.Message) || Request.Message.Length > 1000 || string.IsNullOrWhiteSpace(Request.SatelliteId)
@@ -175,7 +182,13 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Revision == null && Correction == null && DeviceFollowUp.UnclearLevel(Request.Message) is { } LevelQuestion)
             return Result(LevelQuestion, "ambiguous", "clarification");
-        var ClassifierText = Revision ?? Correction ?? Request.Message;
+        var PhoneReply = Request.Documents is not { Count: > 0 } ? PhonePrompt?.FollowUp(Request.Message, Cache.Snapshot()) : null;
+        var ClassifierText = Revision ?? Correction ?? (PhoneReply?.Kind switch
+        {
+            DirectIntentKind.RingPhone => "ring " + PhoneReply.Target,
+            DirectIntentKind.QueryTracker => "find " + PhoneReply.Target,
+            _ => Request.Message
+        });
         var FollowUp = Correction == null && Revision == null
             ? DeviceFollowUp.Bind(Request.Message, DevicePrompt, DeviceContext?.RecentControl(), Cache) : null;
         if (FollowUp != null)
@@ -281,6 +294,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         }
         if (Decision.Match is not null) { await VoiceFeedback.EmitAsync("intent-match", CancellationToken); }
         if (Decision.Status is "ambiguous" or "invalid-request") { return Result(Decision.Reason, Decision.Status); }
+        if (PhoneReply != null && (Intent != PhoneReply || Decision.Match?.Definition.Id != IntentCatalog.NativeId(PhoneReply.Kind)))
+            return Result("Please repeat the full command with the phone's name.", "ambiguous", "clarification");
         if (SelectedIds != null && (Intent == null || Decision.Match?.Definition.Id != IntentCatalog.NativeId(Intent.Kind)
             || !DeviceFollowUp.MatchesCommand(Intent, CurrentControl!, SelectedIds)))
             return Result("Please repeat the full command with the device names.", "ambiguous", "clarification");
@@ -312,7 +327,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 var Matches = BermudaTracker.Find(TrackerSnapshot, Target);
                 if (Matches.Length != 1) return Result("Which tracked item would you like me to locate?", "ambiguous", "clarification");
                 Resolution = new(Matches, 1, []);
-                return Result(BermudaTracker.Read(TrackerSnapshot, Matches[0]).Response, "succeeded");
+                var Location = BermudaTracker.Read(TrackerSnapshot, Matches[0]);
+                return Result(Location.Response, "succeeded", Phone: Location.Phone);
             }
             if (CurrentControl is null && DeviceContext?.RecentControl() is { } Receipt
                 && AdjustmentClarification(Request.Message, History, Receipt) is { } Question)
@@ -418,6 +434,38 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 alternatives = Resolution.Alternatives.Select(Entity => new { Entity.EntityId, Entity.Name, Entity.AreaName }) }, false);
             Step.Complete(Resolution.Entities.Count == 0 ? Resolution.Alternatives.Count > 0 ? "ambiguous" : "not-found" : "resolved");
         }
+        if (Intent.Kind == DirectIntentKind.RingPhone && Resolution.Entities.Count == 0)
+        {
+            if (Resolution.Alternatives.Count > 0)
+            {
+                if (DeviceContext != null)
+                {
+                    DeviceContext.Phone = new(Resolution.Alternatives.Select(Item => Item.EntityId).ToArray(), true);
+                    DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
+                }
+                return Result("Which phone should I ring? " + string.Join(" or ", Resolution.Alternatives.Select(Item => Item.Name)) + "?",
+                    "ambiguous", "clarification");
+            }
+            if (Snapshot.Phones.Any(Phone => Phone.Matches(Intent.Target)) || LocatorPhone.IsGeneric(Intent.Target))
+                return Result("The Home Assistant app for that phone is unavailable.", "unavailable");
+            if (BermudaTracker.Find(Snapshot, Intent.Target) is [var Tag])
+            {
+                Resolution = new([Tag], 1, []);
+                return Result("I can locate that tracker, but I can't ring it. " + BermudaTracker.Read(Snapshot, Tag).Response, "unsupported");
+            }
+            return Result("I can only ring a configured phone. Please name the phone.", "unsupported");
+        }
+        if (Intent.Kind == DirectIntentKind.QueryTracker && Intent.Target == "phone" && Snapshot.Phones.Count > 1)
+        {
+            if (DeviceContext != null)
+            {
+                DeviceContext.Phone = new(Snapshot.Phones.Select(Phone => Phone.EntityId).ToArray(), false);
+                DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
+            }
+            Resolution = null;
+            return Result("Which phone should I locate? " + string.Join(" or ", Snapshot.Phones.Select(Phone => Phone.Name)) + "?",
+                "ambiguous", "clarification");
+        }
         if (Resolution.Entities.Count == 0)
         {
             EntityResolutionResult? Recovered = null;
@@ -501,7 +549,8 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                     };
             }
             return Result(Response.Outcome == "succeeded" && Decision.Match is { } Matched
-                ? IntentResponses.Render(Matched, Response.Response, Configuration ?? new ConfigurationBuilder().Build()) : Response.Response, Response.Outcome);
+                ? IntentResponses.Render(Matched, Response.Response, Configuration ?? new ConfigurationBuilder().Build()) : Response.Response,
+                Response.Outcome, Phone: Response.Phone);
         }
         catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested) { throw; }
         catch (HomeAssistantConfirmationException)

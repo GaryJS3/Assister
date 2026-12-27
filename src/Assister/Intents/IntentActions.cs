@@ -27,7 +27,8 @@ public sealed class HomeAssistantIntentActions : IIntentActionProvider
         new("home-assistant.set-fan-speed", "home-assistant", "Home Assistant", "Set fan speed", true,
             [Target, new("speed", "Speed", "percent", true), Area], DirectIntentKind.SetFanSpeed),
         new("home-assistant.query-temperature", "home-assistant", "Home Assistant", "Read temperature", false, [Area], DirectIntentKind.QueryTemperature),
-        new("home-assistant.query-tracker", "home-assistant", "Home Assistant", "Locate Bermuda tracker", false, [Target], DirectIntentKind.QueryTracker)
+        new("home-assistant.query-tracker", "home-assistant", "Home Assistant", "Locate Bermuda tracker", false, [Target], DirectIntentKind.QueryTracker),
+        new("home-assistant.ring-phone", "home-assistant", "Home Assistant", "Ring a phone", true, [Target], DirectIntentKind.RingPhone)
     ];
 }
 

@@ -23,6 +23,8 @@ public sealed record RequestResult(string Response, Guid? ConversationId, string
     public Guid TraceId => RunId;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public FollowUpWindows? FollowUp { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RingCommand { get; init; }
 }
 
 public interface IRequestCoordinator

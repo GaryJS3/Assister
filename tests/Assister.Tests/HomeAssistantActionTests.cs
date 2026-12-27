@@ -9,6 +9,57 @@ namespace Assister.Tests;
 public sealed class HomeAssistantActionTests
 {
     [Fact]
+    public async Task PhoneLocatorValidatesTheAppAndPostsOneFixedAlertWithoutPowerReadback()
+    {
+        var Configuration = new ConfigurationBuilder().AddJsonFile("appsettings.json")
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["HomeAssistant:Url"] = "https://home.example/",
+                ["HomeAssistant:Token"] = "test",
+                ["HomeAssistant:ReadOnlyEntities:0"] = "notify.megsphone"
+            }).Build();
+        var Cache = new HomeAssistantStateCache(Configuration);
+        using var Connection = new HomeAssistantClient(Configuration, Cache, () => new FakeConnection(), NullLogger<HomeAssistantClient>.Instance);
+        using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Connection.StartAsync(Deadline.Token);
+        try
+        {
+            while (Connection.Status != "Connected") await Task.Delay(10, Deadline.Token);
+            string[] Ids = ["notify.garyspixels8", "notify.garysfolds", "notify.megsphone", "notify.watch", "sensor.keys"];
+            Cache.Load(JsonSerializer.SerializeToElement(Ids.Select(entity_id => new { entity_id, state = "unknown", attributes = new { } })),
+                JsonSerializer.Deserialize<JsonElement>("""{"notify":{"mobile_app_garyspixels8":{},"mobile_app_megsphone":{},"mobile_app_watch":{}}}"""),
+                JsonSerializer.SerializeToElement(Ids.Select(entity_id => new { entity_id, platform = "mobile_app" })), default, default);
+            var Transport = new RecordingHandler();
+            using var Http = new HttpClient(Transport);
+            var Client = new HomeAssistantActionClient(Http, Configuration, Connection, Cache);
+            var Ring = new HomeAssistantControl(HomeAssistantAction.RingPhone, ["notify.garyspixels8"]);
+            foreach (var Id in Ids.Skip(1))
+                await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Client.ControlAsync(Ring with { EntityIds = [Id] }, Deadline.Token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Client.ControlAsync(Ring with { EntityIds = Ids[..2] }, Deadline.Token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Client.ControlAsync(Ring with { BrightnessPercent = 50 }, Deadline.Token));
+            Assert.Empty(Transport.Paths);
+
+            await Client.ControlAsync(Ring, Deadline.Token);
+            Assert.Equal(["/api/services/notify/mobile_app_garyspixels8"], Transport.Paths);
+            Assert.Equal("Bearer test", Transport.Authorization);
+            Assert.Equal("TTS", Transport.Body.GetProperty("message").GetString());
+            var Data = Transport.Body.GetProperty("data");
+            Assert.Equal("alarm_stream_max", Data.GetProperty("media_stream").GetString());
+            Assert.Equal("high", Data.GetProperty("priority").GetString());
+            Assert.Equal(0, Data.GetProperty("ttl").GetInt32());
+            Assert.Contains("over here", Data.GetProperty("tts_text").GetString());
+
+            Transport.ResponseStatus = HttpStatusCode.BadRequest;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Client.ControlAsync(Ring, Deadline.Token));
+            Assert.Equal(2, Transport.Calls);
+            Cache.SetStale(true);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Client.ControlAsync(Ring, Deadline.Token));
+            Assert.Equal(2, Transport.Calls);
+        }
+        finally { await Connection.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
     public async Task ReadOnlyTargetsBlockWholeBatchesNestedGroupsAndFanPowerBeforeTransport()
     {
         var Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

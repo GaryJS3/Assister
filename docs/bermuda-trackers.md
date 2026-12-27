@@ -1,4 +1,28 @@
-# Bermuda tracker location
+# Finding belongings and ringing phones
+
+| Say | What happens |
+| --- | --- |
+| “Where are Gary's keys?” | Assister reads the Bermuda location. Keys and other tags stay silent. |
+| “Find Gary's phone” | Assister looks up the Pixel 8 and suggests a ring command when the app is available. |
+| “Ring it” | Immediately after a supported phone lookup, Assister alerts that phone. |
+| “Ring my phone” | Assister asks which phone to alert. Reply with a name such as “Meg's phone”. |
+| “Ring Gary's Fold” | Assister alerts the Fold even if Bermuda has no current area. |
+
+## Phone alerts
+
+“Ring”, “ping” and “make … ring” use the state-changing **Ring a phone** intent. Location questions alone never send alerts. An explicit ring request sends a single high-priority spoken message through the Android Companion app. Its [maximum-volume alarm stream](https://companion.home-assistant.io/docs/notifications/critical-notifications/#text-to-speech-alarm-stream-max-volume) temporarily raises alarm volume and restores it after speaking. Assister leaves ringer mode alone. The message expires immediately if it cannot be delivered. A successful reply confirms that Home Assistant accepted the request. Playback depends on the phone's connectivity, permissions and speech engine.
+
+The phone list is in [appsettings.json](../src/Assister/appsettings.json) under `HomeAssistant:Phones`. Each key is the suffix shared by the default `notify.<key>` mobile app entity and the `notify.mobile_app_<key>` action. Each entry supplies a spoken `Name`, optional `Aliases` and a Bermuda `Tracker` device name or Area sensor ID. Verify both Home Assistant identifiers before adding a phone. The app entity is subject to the same read-only entity and area settings as other device controls.
+
+| Spoken name | App key | Bermuda device |
+| --- | --- | --- |
+| Gary's phone | `garyspixels8` | `Garys Phone` |
+| Gary's Fold | `garysfolds` | `GarysFolds-Tracking` |
+| Meg's phone | `megsphone` | `MegsPhone-Tracking` |
+
+Use the intent workbench to inspect a ring request without sending it. The direct location response and the read-only tracker tool expose `RingCommand` for eligible phones. The follow-up uses the phone selected by the controller on the preceding turn. A model response cannot select a phone.
+
+## Location readings
 
 Ask “where are Gary's keys?”, “where is Meg's phone?”, “find Gary's keys”, or “locate Meg's phone”. The built-in Locate Bermuda tracker intent is read-only and can be given additional phrases in the intent workbench. The AI also has the read-only `ha_locate_tracker` tool for location questions and conversational requests.
 

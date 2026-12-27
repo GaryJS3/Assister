@@ -56,6 +56,8 @@ public sealed class IntentWorkbench(IIntentEngine Engine, IntentStore Store, Int
                 Outcome = Snapshot.IsStale ? "unavailable" : Resolution.Entities.Count == 0
                     ? Resolution.Alternatives.Count > 0 ? "ambiguous" : "not-found"
                     : BlockReason is not null ? "blocked"
+                    : Match.Intent.Kind == DirectIntentKind.RingPhone
+                        ? LocatorPhone.AvailableService(Snapshot, Resolution.Entities.Single()) is null ? "unavailable" : "ready"
                     : Match.Intent.Kind != DirectIntentKind.QueryTracker && Resolution.Entities.Any(Entity => Entity.IsUnavailable) ? "unavailable"
                     : Match.Intent.Kind == DirectIntentKind.SetBrightness && Resolution.Entities.Any(Entity => !Entity.SupportsBrightness) ? "unsupported" : Match.Intent.Kind == DirectIntentKind.SetFanSpeed && Resolution.Entities.Any(Entity => !Entity.SupportsFanSpeed) ? "unsupported" : "ready";
                 Reason = Outcome switch
@@ -68,7 +70,8 @@ public sealed class IntentWorkbench(IIntentEngine Engine, IntentStore Store, Int
                 if (Outcome == "ready")
                 {
                     // Query handlers are read-only. Mutating handlers are never called during inspection.
-                    var Expected = Changing ? Match.Intent.Kind == DirectIntentKind.SetBrightness
+                    var Expected = Match.Intent.Kind == DirectIntentKind.RingPhone ? $"I sent a locator alert to {Resolution.Entities.Single().Name}."
+                        : Changing ? Match.Intent.Kind == DirectIntentKind.SetBrightness
                         ? $"Set to {Match.Intent.BrightnessPercent} percent." : "Done."
                         : (await Handler.ExecuteAsync(Match.Intent, Resolution, Token)).Response;
                     Response = IntentResponses.Render(Match, Expected, Configuration);

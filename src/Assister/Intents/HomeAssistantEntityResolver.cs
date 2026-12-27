@@ -15,6 +15,8 @@ public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = 
     public EntityResolutionResult Resolve(IntentMatch Intent, string? SatelliteArea, HomeAssistantSnapshot Snapshot)
     {
         var Target = LanguageParser.Noun(Intent.Target);
+        if (Intent.Kind == DirectIntentKind.RingPhone)
+            return LocatorPhone.Resolve(Snapshot, Target);
         if (Intent.Kind == DirectIntentKind.QueryTracker)
         {
             var Matches = BermudaTracker.Find(Snapshot, Intent.Target);

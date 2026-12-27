@@ -15,6 +15,33 @@ namespace Assister.IntegrationTests;
 public sealed class IntentWorkbenchTests
 {
     [Fact]
+    public async Task PhoneAlertRequiresExplicitExecutionAndTheCurrentMobileAppService()
+    {
+        await using var Factory = new TestApplication();
+        using var Http = Factory.CreateClient();
+        var Cache = Factory.Services.GetRequiredService<HomeAssistantStateCache>();
+        void Load(string Services) => Cache.Load(
+            JsonSerializer.Deserialize<JsonElement>("""[{"entity_id":"notify.garyspixels8","state":"unknown","attributes":{}}]"""),
+            JsonSerializer.Deserialize<JsonElement>(Services),
+            JsonSerializer.Deserialize<JsonElement>("""[{"entity_id":"notify.garyspixels8","platform":"mobile_app"}]"""), default, default);
+        const string Command = "Ring Gary's phone";
+        const string Services = """{"notify":{"mobile_app_garyspixels8":{}}}""";
+        Load(Services);
+        var Plan = await InspectAsync(Http, Command);
+        Assert.True(Plan.StateChanging);
+        Assert.True(Plan.CanExecute);
+        Assert.Equal(["notify.garyspixels8"], Plan.EntityIds);
+        Load("{}");
+        Assert.Equal("unavailable", (await InspectAsync(Http, Command)).Outcome);
+        var Execute = new IntentExecuteRequest(Command, null, Plan.Fingerprint);
+        Assert.Equal(HttpStatusCode.Conflict, (await Http.PostAsJsonAsync("/api/intents/execute", Execute)).StatusCode);
+        Assert.Empty(Factory.Actions.Calls);
+        Load(Services);
+        (await Http.PostAsJsonAsync("/api/intents/execute", Execute)).EnsureSuccessStatusCode();
+        Assert.Equal(HomeAssistantAction.RingPhone, Assert.Single(Factory.Actions.Calls).Action);
+    }
+
+    [Fact]
     public async Task MovingASwitchIntoMdfInvalidatesPowerPlansAndKeepsStateReadable()
     {
         await using var Factory = new TestApplication();

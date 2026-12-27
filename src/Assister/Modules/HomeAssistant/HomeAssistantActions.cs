@@ -10,7 +10,8 @@ public enum HomeAssistantAction
     TurnOn,
     TurnOff,
     SetBrightness,
-    SetFanSpeed
+    SetFanSpeed,
+    RingPhone
 }
 
 public sealed record HomeAssistantControl(HomeAssistantAction Action, IReadOnlyList<string> EntityIds, int? BrightnessPercent = null, int? SpeedPercent = null);
@@ -45,6 +46,24 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
         // Recheck the current registry at the last write boundary, even for previously approved plans.
         var (ConfirmationIds, BlockReason) = Cache.Controls.Inspect(Snapshot, Targets);
         if (BlockReason is not null) throw new HomeAssistantControlBlockedException(BlockReason);
+        if (Control.Action == HomeAssistantAction.RingPhone)
+        {
+            if (Targets.Length != 1 || Control.BrightnessPercent is not null || Control.SpeedPercent is not null
+                || LocatorPhone.AvailableService(Snapshot, Targets[0]) is not { } Notify)
+                throw new InvalidOperationException("The phone locator is unavailable.");
+
+            // Companion restores the alarm volume after speaking. Never change ringer mode.
+            await PostAsync("notify", Notify, new
+            {
+                message = "TTS",
+                data = new { ttl = 0, priority = "high", media_stream = "alarm_stream_max",
+                    tts_text = "Hey! I'm over here! Follow my voice to find your phone. I'm right here!" }
+            }, CancellationToken);
+            // A notify timestamp cannot confirm that the handset actually played audio.
+            Trace.Detail("commandAccepted", true);
+            Trace.Complete("sent");
+            return;
+        }
         var Domain = Targets[0].Domain;
         if (Domain is not ("light" or "switch" or "fan") || Targets.Any(Entity => Entity.Domain != Domain || Entity.IsUnavailable))
         {
@@ -94,18 +113,7 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
             }
         }
 
-        using var Request = new HttpRequestMessage(HttpMethod.Post,
-            new Uri(new Uri(Configuration["HomeAssistant:Url"]!), $"api/services/{Domain}/{Service}"));
-        Request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Configuration["HomeAssistant:Token"]);
-        Request.Content = new StringContent(JsonSerializer.Serialize(Data), Encoding.UTF8, "application/json");
-        using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-        Timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        // State-changing calls are never retried: a lost response does not prove the action failed.
-        using var Response = await Http.SendAsync(Request, HttpCompletionOption.ResponseHeadersRead, Timeout.Token);
-        if (!Response.IsSuccessStatusCode)
-        {
-            throw new InvalidOperationException("Home Assistant rejected the command.");
-        }
+        await PostAsync(Domain, Service, Data, CancellationToken);
         Trace.Detail("commandAccepted", true);
         using var ConfirmationTimeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
         ConfirmationTimeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(Configuration.GetValue<double?>("HomeAssistant:ConfirmationTimeoutSeconds") ?? 15, 0.1, 30)));
@@ -123,7 +131,7 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
             {
                 using var Readback = new HttpRequestMessage(HttpMethod.Get,
                     new Uri(new Uri(Configuration["HomeAssistant:Url"]!), $"api/states/{Uri.EscapeDataString(Id)}"));
-                Readback.Headers.Authorization = Request.Headers.Authorization;
+                Readback.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Configuration["HomeAssistant:Token"]);
                 using var StateResponse = await Http.SendAsync(Readback, HttpCompletionOption.ResponseHeadersRead, ConfirmationTimeout.Token);
                 if (!StateResponse.IsSuccessStatusCode) { throw new InvalidOperationException("The device state could not be confirmed."); }
                 await using var StateStream = await StateResponse.Content.ReadAsStreamAsync(ConfirmationTimeout.Token);
@@ -154,6 +162,20 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
         Trace.Detail("lastObservedStates", Observations);
         Trace.Detail("stateConfirmed", true);
         Trace.Complete();
+    }
+
+    private async Task PostAsync(string Domain, string Service, object Data, CancellationToken CancellationToken)
+    {
+        using var Request = new HttpRequestMessage(HttpMethod.Post,
+            new Uri(new Uri(Configuration["HomeAssistant:Url"]!), $"api/services/{Domain}/{Service}"));
+        Request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Configuration["HomeAssistant:Token"]);
+        Request.Content = new StringContent(JsonSerializer.Serialize(Data), Encoding.UTF8, "application/json");
+        using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+        Timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        // State-changing calls are never retried: a lost response does not prove the action failed.
+        using var Response = await Http.SendAsync(Request, HttpCompletionOption.ResponseHeadersRead, Timeout.Token);
+        if (!Response.IsSuccessStatusCode)
+            throw new InvalidOperationException("Home Assistant rejected the command.");
     }
 
     private static bool Matches(HomeAssistantControl Control, JsonElement State)

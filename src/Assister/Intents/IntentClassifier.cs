@@ -10,7 +10,8 @@ public enum DirectIntentKind
     QueryState,
     QueryTemperature,
     SetFanSpeed,
-    QueryTracker
+    QueryTracker,
+    RingPhone
 }
 
 public sealed record IntentMatch(DirectIntentKind Kind, string Target, int? BrightnessPercent = null, string? ExplicitArea = null, string? TargetDomain = null, int? SpeedPercent = null)
@@ -22,6 +23,7 @@ public sealed record IntentMatch(DirectIntentKind Kind, string Target, int? Brig
         DirectIntentKind.SetFanSpeed => "SetFanSpeedPercent",
         DirectIntentKind.QueryTemperature => "QueryTemperature",
         DirectIntentKind.QueryTracker => "QueryTracker",
+        DirectIntentKind.RingPhone => "RingPhone",
         _ => "QueryState"
     };
 }
@@ -71,9 +73,13 @@ public sealed class IntentClassifier : IIntentEngine
         // Don't let the generic power rule consume a second command as part of a device name.
         if (Pattern(Text, @"\bfan\b.*\b(?:and|then) set\b").Success) { return null; }
 
-        var Tracker = Pattern(Text, @"^(?:where (?:is|are|was|were)|where's|find|locate) (?<target>.+?)(?: (?:right now|now|last seen))?$");
+        var Ring = Pattern(Text, @"^(?:(?:ring|ping) (?<target>.+?)|make (?<target>.+?) ring)(?: (?:right now|now))?$");
+        if (Ring.Success)
+            return new(DirectIntentKind.RingPhone, LanguageParser.Noun(Ring.Groups["target"].Value));
+
+        var Tracker = Pattern(Text, @"^(?:where (?:is|are|was|were)|where['’]s|find|locate) (?<target>.+?)(?: (?:right now|now|last seen))?$");
         if (Tracker.Success && Pattern(Tracker.Groups["target"].Value,
-            @"\b(?:keys?|phones?|trackers?|wallets?|watches?|tags?|tablets?|bags?|backpacks?|remotes?)\b|['’]s\b|^sensor\.").Success)
+            @"\b(?:keys?|phones?|pixel (?:8|eight|fold)|trackers?|wallets?|watches?|tags?|tablets?|bags?|backpacks?|remotes?)\b|['’]s\b|^sensor\.").Success)
         { return new(DirectIntentKind.QueryTracker, LanguageParser.Noun(Tracker.Groups["target"].Value)); }
 
         var Fan = Pattern(Text, @"^(?:set|adjust|make|turn) (?:(?<target>.+?) (?:to|at)|on (?<target>.+?) (?:to|at)) (?<percent>-?\d{1,9})\s*(?:percent|%)?$");

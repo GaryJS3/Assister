@@ -3,7 +3,10 @@ using Assister.Contracts;
 
 namespace Assister.Intents;
 
-public sealed record IntentResult(string Response, string Outcome);
+public sealed record IntentResult(string Response, string Outcome)
+{
+    internal LocatorPhone? Phone { get; init; }
+}
 
 public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, HomeAssistantStateCache? Cache = null)
 {
@@ -14,7 +17,22 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
         {
             var Snapshot = Cache?.Snapshot();
             if (Snapshot is null || Snapshot.IsStale) { return new("Home Assistant is unavailable.", "unavailable"); }
-            return new(BermudaTracker.Read(Snapshot, Entities.Single()).Response, "succeeded");
+            var Location = BermudaTracker.Read(Snapshot, Entities.Single());
+            return new(Location.Response, "succeeded") { Phone = Location.Phone };
+        }
+        if (Intent.Kind == DirectIntentKind.RingPhone)
+        {
+            var Snapshot = Cache?.Snapshot();
+            if (Snapshot is null || Snapshot.IsStale) return new("Home Assistant is unavailable.", "unavailable");
+            if (Entities is not [var Phone] || LocatorPhone.AvailableService(Snapshot, Phone) is null)
+                return new("The Home Assistant app for that phone is unavailable.", "unavailable");
+            if (Cache!.Controls.Inspect(Snapshot, Entities).BlockReason is { } Blocked) return new(Blocked, "blocked");
+            try
+            {
+                await HomeAssistant.ControlAsync(new(HomeAssistantAction.RingPhone, [Phone.EntityId]), CancellationToken);
+                return new($"I sent a locator alert to {Phone.Name}.", "succeeded");
+            }
+            catch (HomeAssistantControlBlockedException Error) { return new(Error.Message, "blocked"); }
         }
         if (Entities.Any(Entity => Entity.IsUnavailable)) { return new("That device is unavailable.", "unavailable"); }
         if (Intent.Kind is DirectIntentKind.QueryState or DirectIntentKind.QueryTemperature)

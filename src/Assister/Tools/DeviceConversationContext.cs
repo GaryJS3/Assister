@@ -5,6 +5,28 @@ using Assister.Modules.HomeAssistant;
 namespace Assister.Tools;
 
 public sealed record DeviceReference(string EntityId, string Name);
+public sealed record PhonePrompt(string[] EntityIds, bool RingRequested)
+{
+    internal static bool IsRingReference(string Message) => Regex.IsMatch(IntentClassifier.Normalize(Message),
+        @"^(?:(?:yes|yeah|okay),? (?:please )?)?(?:ring it|ping it|make it ring)$", RegexOptions.NonBacktracking);
+
+    internal IntentMatch? FollowUp(string Message, HomeAssistantSnapshot Snapshot)
+    {
+        var Text = IntentClassifier.Normalize(Message);
+        if (!RingRequested && EntityIds.Length == 1)
+        {
+            // A single located phone needs an explicit request to make noise.
+            if (!IsRingReference(Text)) return null;
+            return Snapshot.Phones.SingleOrDefault(Phone => Phone.EntityId == EntityIds[0]) is { } Selected
+                ? new(DirectIntentKind.RingPhone, Selected.EntityId) : null;
+        }
+        // Accept only a named choice from the immediately preceding question.
+        var Choices = Snapshot.Phones.Where(Phone => EntityIds.Contains(Phone.EntityId) && Phone.Matches(Text)).ToArray();
+        return Choices is not [var Choice] ? null : RingRequested
+            ? new(DirectIntentKind.RingPhone, Choice.EntityId)
+            : new(DirectIntentKind.QueryTracker, LanguageParser.Noun(Choice.Name));
+    }
+}
 public sealed record ControlledDevice(string EntityId, string Name, bool SupportsBrightness, bool SupportsFanSpeed);
 public sealed record ControlReceipt(string Action, string[] EntityIds, DateTimeOffset CompletedAt, int? BrightnessPercent = null, int? SpeedPercent = null)
 {
@@ -21,6 +43,7 @@ public sealed class DeviceConversationContext
     public string? SourceDeviceId { get; set; }
     public DateTimeOffset? ResponseFinishedAt { get; set; }
     public DeviceReference[] References { get; set; } = [];
+    public PhonePrompt? Phone { get; set; }
     public ControlRequest? Pending { get; set; }
     // Only a native two-device question records the order spoken to the user.
     public string[]? OfferedPair { get; set; }
@@ -86,6 +109,7 @@ public sealed class DeviceConversationContext
 
     internal void ClearDevicePrompt()
     {
+        Phone = null;
         References = [];
         Pending = null;
         OfferedPair = null;
@@ -99,7 +123,7 @@ public sealed class DeviceConversationContext
     // after dispatch, neither a pending choice nor an older receipt can authorize a retry.
     internal DeviceConversationContext? BeforeDispatch()
     {
-        if (References.Length == 0 && Pending == null && !CanCorrectLevel && RecentControl() == null
+        if (Phone == null && References.Length == 0 && Pending == null && !CanCorrectLevel && RecentControl() == null
             && TimerChoices == null && ReminderTime == null && Announcement == null) return null;
         var Consumed = (DeviceConversationContext)MemberwiseClone();
         Consumed.ClearDevicePrompt();
