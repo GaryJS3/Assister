@@ -272,6 +272,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             {
                 "turn_on" => "turn on " + Names,
                 "turn_off" => "turn off " + Names,
+                "set_color" => "set " + Names + " to " + CurrentControl.Color,
                 "set_fan_speed" => "set " + Names + " to " + CurrentControl.SpeedPercent + " percent",
                 _ => "set " + Names + " to " + CurrentControl.Brightness + " percent"
             };
@@ -282,12 +283,10 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
         {
             Decision = await Classifier.MatchAsync(ClassifierText, CancellationToken);
             Intent = Decision.Match?.Intent;
-            if (CurrentControl is null && Intent is { Kind: DirectIntentKind.TurnOn or DirectIntentKind.TurnOff or DirectIntentKind.SetBrightness or DirectIntentKind.SetFanSpeed })
-                CurrentControl = new(Intent.Kind == DirectIntentKind.TurnOn ? "turn_on" : Intent.Kind == DirectIntentKind.TurnOff ? "turn_off" : Intent.Kind == DirectIntentKind.SetFanSpeed ? "set_fan_speed" : "set_brightness",
-                    Intent.Target, Intent.BrightnessPercent, Intent.ExplicitArea, Intent.SpeedPercent);
+            CurrentControl ??= ControlRequest.FromIntent(Intent);
             Step.Input(new { originalInput = Request.Message, classifierInput = ClassifierText, normalizedInput = IntentClassifier.Normalize(ClassifierText) });
             Step.Output(new { matched = Decision.Status == "matched", rule = Decision.Match?.Definition.BuiltIn == true && Intent is not null ? Intent.MatchedRule : Decision.Match?.Definition.Id, intent = Intent?.Kind.ToString(),
-                Intent?.Target, Intent?.BrightnessPercent, Intent?.SpeedPercent, Intent?.ExplicitArea, reason = Decision.Reason }, false);
+                Intent?.Target, Intent?.BrightnessPercent, Intent?.SpeedPercent, Intent?.Color, Intent?.ExplicitArea, reason = Decision.Reason }, false);
             Step.Metadata(new { ruleId = Decision.Match?.Definition.Id, actionId = Decision.Match?.Definition.ActionId, integrationId = Decision.Match?.Definition.ActionId.Split('.')[0],
                 pattern = Decision.Match?.Pattern, candidates = Decision.Candidates.Select(Item => Item.Definition.Id), Decision.Reason });
             Step.Complete(Decision.Status);
@@ -490,6 +489,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 {
                     DirectIntentKind.TurnOn => "turn on " + Entity.Name,
                     DirectIntentKind.TurnOff => "turn off " + Entity.Name,
+                    DirectIntentKind.SetColor => "set " + Entity.Name + " to " + Intent.Color,
                     DirectIntentKind.SetBrightness => "set " + Entity.Name + " to " + Intent.BrightnessPercent + " percent brightness",
                     DirectIntentKind.SetFanSpeed => "set " + Entity.Name + " to " + Intent.SpeedPercent + " percent speed",
                     _ => Entity.Name
@@ -524,9 +524,9 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
             IntentResult Response;
             using (var Step = RunTracing.Start("Intent execution", "Execute the resolved intent or answer from cached state."))
             {
-                Step.Input(new { action = Intent.Kind.ToString(), entities = Resolution.Entities.Select(Entity => Entity.EntityId), Intent.BrightnessPercent, Intent.SpeedPercent });
+                Step.Input(new { action = Intent.Kind.ToString(), entities = Resolution.Entities.Select(Entity => Entity.EntityId), Intent.BrightnessPercent, Intent.SpeedPercent, Intent.Color });
                 if (DeviceContext is not null && CurrentControl is not null)
-                    DeviceContext.LastAttempted = new(CurrentControl.Action, Resolution.Entities.Select(Entity => Entity.EntityId).ToArray(), "unconfirmed", DateTimeOffset.UtcNow, Intent.BrightnessPercent, Intent.SpeedPercent);
+                    DeviceContext.LastAttempted = new(CurrentControl.Action, Resolution.Entities.Select(Entity => Entity.EntityId).ToArray(), "unconfirmed", DateTimeOffset.UtcNow, Intent.BrightnessPercent, Intent.SpeedPercent, Intent.Color);
                 Response = Actions is null ? await Handler.ExecuteAsync(Intent, Resolution, CancellationToken)
                     : await Actions.ExecuteAsync(Decision.Match!, Resolution, CancellationToken);
                 if (Response.Outcome == "succeeded" && Briefing != null && Intent.Kind is DirectIntentKind.QueryTemperature or DirectIntentKind.QueryState
@@ -540,7 +540,7 @@ public sealed class RequestCoordinator(IIntentEngine Classifier, IEntityResolver
                 DeviceContext.References = Resolution.Entities.Take(10).Select(Entity => new DeviceReference(Entity.EntityId, Entity.Name)).ToArray();
                 DeviceContext.UpdatedAt = DateTimeOffset.UtcNow;
                 if (Response.Outcome == "succeeded" && CurrentControl is not null)
-                    DeviceContext.Confirm(CurrentControl.Action, Resolution.Entities, Intent.BrightnessPercent, Intent.SpeedPercent);
+                    DeviceContext.Confirm(CurrentControl.Action, Resolution.Entities, Intent.BrightnessPercent, Intent.SpeedPercent, Intent.Color);
                 if (Response.Outcome == "blocked") DeviceContext.LastControlRejection = Response.Response;
                 if (CurrentControl is not null && DeviceContext.LastAttempted is { } Attempt)
                     DeviceContext.LastAttempted = Attempt with

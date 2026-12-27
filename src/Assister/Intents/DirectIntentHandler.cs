@@ -60,6 +60,9 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
 
         if (Cache is not null && Cache.Controls.Inspect(Cache.Snapshot(), Entities).BlockReason is { } Reason)
             return new(Reason, "blocked");
+        if (Intent.Kind == DirectIntentKind.SetColor && Entities.Any(Entity => !Entity.SupportsColor))
+            return new(Entities.Count == 1 ? "That light does not support color changes."
+                : "At least one of those lights does not support color changes.", "unsupported");
         if (Intent.Kind == DirectIntentKind.SetBrightness && Entities.Any(Entity => !Entity.SupportsBrightness))
         {
             return new("One of those lights does not support brightness control.", "unsupported");
@@ -70,6 +73,7 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
             DirectIntentKind.SetFanSpeed => HomeAssistantAction.SetFanSpeed,
             DirectIntentKind.TurnOn => HomeAssistantAction.TurnOn,
             DirectIntentKind.TurnOff => HomeAssistantAction.TurnOff,
+            DirectIntentKind.SetColor => HomeAssistantAction.SetColor,
             DirectIntentKind.SetBrightness => HomeAssistantAction.SetBrightness,
             _ => throw new InvalidOperationException("Unsupported direct intent.")
         };
@@ -79,7 +83,7 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
         }
         try
         {
-            await HomeAssistant.ControlAsync(new(Action, Entities.Select(Entity => Entity.EntityId).ToArray(), Intent.BrightnessPercent, Intent.SpeedPercent), CancellationToken);
+            await HomeAssistant.ControlAsync(new(Action, Entities.Select(Entity => Entity.EntityId).ToArray(), Intent.BrightnessPercent, Intent.SpeedPercent, Intent.Color), CancellationToken);
         }
         catch (HomeAssistantControlBlockedException Error) { return new(Error.Message, "blocked"); }
         if (Intent.Kind == DirectIntentKind.SetFanSpeed)
@@ -89,6 +93,7 @@ public sealed class DirectIntentHandler(IHomeAssistantClient HomeAssistant, Home
                 ? string.Join(" ", Confirmed.Select(Entity => $"{Entity.Name} is set to {Entity.FanSpeedPercent:0.##} percent speed."))
                 : "Fan speed command completed.", "succeeded");
         }
+        if (Intent.Kind == DirectIntentKind.SetColor) return new($"Set to {Intent.Color}.", "succeeded");
         return new(Intent.Kind == DirectIntentKind.SetBrightness ? $"Set to {Intent.BrightnessPercent} percent." : "Done.", "succeeded");
     }
 }

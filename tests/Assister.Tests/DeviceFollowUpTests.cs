@@ -16,6 +16,66 @@ public sealed class DeviceFollowUpTests
     private const string Correct = "Actually, can you set it to 50%?";
 
     [Fact]
+    public async Task KitchenColorFollowUpUsesOnlyTheConfirmedGameRoomLight()
+    {
+        var House = new Home();
+        const string Power = "Turn on the game room lights.";
+        const string Color = "Set it to red.";
+        var First = await House.Send(Power);
+        Assert.Equal("succeeded", First.Outcome);
+        var Window = LiveFollowUp.From(Power, First, false);
+        Assert.Equal(ReplyKind.Command, Window.Kind);
+        Assert.Equal("device-reference", Window.Relevant(Color));
+        Assert.Null(Window.Relevant("Set it to red or blue."));
+        Assert.Null(Window.Relevant("Set it to red. Never mind."));
+        Assert.Null(Window.Relevant("Make it red if I'm home."));
+        Assert.Null(Window.Relevant("Set it to red and turn off the kitchen lights."));
+
+        var Second = await House.Send(Color);
+        Assert.Equal("direct-intent", Second.HandledBy);
+        Assert.Equal("succeeded", Second.Outcome);
+        Assert.Equal("Set to red.", Second.Response);
+        Assert.Equal(ReplyKind.Command, LiveFollowUp.From(Color, Second, true).Kind);
+        Assert.Equal([HomeAssistantAction.TurnOn, HomeAssistantAction.SetColor], House.Calls.Select(Call => Call.Action));
+        Assert.All(House.Calls, Call => Assert.Equal(["light.game_room_smart_light"], Call.EntityIds));
+        Assert.Equal("red", House.Calls.Last().Color);
+        Assert.Equal("red", House.Context.LastCompleted?.Color);
+        Assert.Contains("red", (await House.Send("Did you change it?")).Response);
+        Assert.Equal(2, House.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData("Set the game room light to green.", "green")]
+    [InlineData("Could you make the game room light blue?", "blue")]
+    [InlineData("Change the color of the lights in the game room to light blue.", "light blue")]
+    [InlineData("Turn light.game_room_smart_light purple.", "purple")]
+    public async Task NamedColorCommandsUseTheLightResolver(string Message, string Color)
+    {
+        var House = new Home();
+        Assert.Equal("succeeded", (await House.Send(Message)).Outcome);
+        var Call = Assert.Single(House.Calls);
+        Assert.Equal(HomeAssistantAction.SetColor, Call.Action);
+        Assert.Equal(["light.game_room_smart_light"], Call.EntityIds);
+        Assert.Equal(Color, Call.Color);
+        Assert.Null(Call.BrightnessPercent);
+    }
+
+    [Fact]
+    public async Task ColorsRequireAnUnambiguousReferenceAndSupportOnEveryLight()
+    {
+        var House = new Home();
+        Assert.Equal("ambiguous", (await House.Send("Set it to red.")).Outcome);
+        Assert.Equal("ambiguous", (await House.Send("Set the kitchen light to blue.")).Outcome);
+        Assert.Equal("unsupported", (await House.Send("Both.")).Outcome);
+        Assert.Equal("ambiguous", (await House.Send("Make it red.")).Outcome);
+        Assert.Empty(House.Calls);
+        Assert.Equal("ambiguous", (await House.Send("Set the kitchen light to blue.")).Outcome);
+        Assert.Equal("succeeded", (await House.Send("Sink light.")).Outcome);
+        Assert.Equal("blue", Assert.Single(House.Calls).Color);
+        Assert.Equal(["light.kitchen_sink"], House.Calls.Single().EntityIds);
+    }
+
+    [Fact]
     public void OnlyTheFinalExplicitLevelCorrectionIsUsed()
     {
         var Intent = new IntentClassifier().Classify(SetOffice);
@@ -487,6 +547,7 @@ public sealed class DeviceFollowUpTests
                 ("light.bedroom_white", "White Light", "Master Bedroom"),
                 ("light.kitchen_main", "Main Lights", "Kitchen"),
                 ("light.kitchen_sink", "Sink Light", "Kitchen"),
+                ("light.game_room_smart_light", "Game Room Smart Light", "Game Room"),
                 ("light.kitchen_living_room", "Living Room Lights", "Living Room")
             };
             if (AddLight) Lights.Add(("light.kitchen_counter", "Counter Light", "Kitchen"));
@@ -495,7 +556,8 @@ public sealed class DeviceFollowUpTests
             Cache.Load(JsonSerializer.SerializeToElement(Lights.Select(Light => new
             {
                 entity_id = Light.Id, state = "on",
-                attributes = new { friendly_name = Light.Name, supported_color_modes = new[] { "brightness" } }
+                attributes = new { friendly_name = Light.Name, supported_color_modes = new[]
+                    { Light.Id is "light.game_room_smart_light" or "light.kitchen_sink" ? "hs" : "brightness" } }
             })), JsonSerializer.SerializeToElement(new { }),
                 JsonSerializer.SerializeToElement(Lights.Select(Light => new { entity_id = Light.Id, area_id = Area(Light.Area) })),
                 default, JsonSerializer.SerializeToElement(Lights.Select(Light => Light.Area).Distinct()

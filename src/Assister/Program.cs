@@ -166,7 +166,7 @@ App.MapGet("/api/homeassistant/entities", (string? Query, int? Limit, HomeAssist
             Entity.AreaId,
             Entity.AreaName,
             State = Entity.State.GetProperty("state").GetString(),
-            Entity.SupportsBrightness,
+            Entity.SupportsBrightness, Entity.SupportsColor,
             Entity.SupportsFanSpeed, Entity.FanSpeedPercent, Entity.FanPercentageStep,
             Entity.IsTemperature
         }).ToArray();

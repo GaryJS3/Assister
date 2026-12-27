@@ -116,13 +116,16 @@ public sealed record LiveFollowUp(string Question, string Answer, ReplyKind Kind
 
         if (DeviceTopic)
         {
+            var Command = ControlRequest.Parse(Text);
+            if (Command is { Action: "set_color" } && ControlRequest.IsReference(Command.Target))
+                return "device-reference";
             if (DeviceReplyPolicy.AsksAboutLastAction(Text)) return "related-question";
             if (Matches(Words, @"^(actually |no |please )?((can|could|would) you )?((set|make|change|dim|adjust|bring|turn) ((it|them|those|both|the lights|the brightness|the speed) )?)?(to |at )?\d{1,3} percent( instead| please)?$") ||
                 Matches(Words, @"^((can|could|would) you )?(send|set|make|adjust) .{1,40} to \d{1,3} percent instead$"))
                 return "level-correction";
             if (Matches(Words, @"^(actually |no |please )?((can|could|would) you )?(turn|switch|set|dim|brighten) (on |off )?(it|them|those|both|the other one|that one|that light|that fan|that switch)( on| off| (to )?\d{1,3})?( instead| please)?$"))
                 return "device-reference";
-            if (ControlRequest.Parse(Text) is { } Control &&
+            if (Command is { } Control &&
                 (Kind == ReplyKind.Clarification || Words.StartsWith("actually ") || Words.EndsWith(" instead")) &&
                 SharesTopic(Prior, LiveSessionRules.Normalize(Control.Target)))
                 return "device-correction";

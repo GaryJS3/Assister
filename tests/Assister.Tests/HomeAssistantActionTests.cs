@@ -9,6 +9,51 @@ namespace Assister.Tests;
 public sealed class HomeAssistantActionTests
 {
     [Fact]
+    public async Task ColorValidatesGroupMembersAndConfirmsRgbWithoutResending()
+    {
+        var Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["HomeAssistant:Url"] = "https://home.example/",
+            ["HomeAssistant:Token"] = "test",
+            ["HomeAssistant:ConfirmationTimeoutSeconds"] = "0.1"
+        }).Build();
+        var Cache = new HomeAssistantStateCache(Configuration);
+        using var Connection = new HomeAssistantClient(Configuration, Cache, () => new FakeConnection(), NullLogger<HomeAssistantClient>.Instance);
+        using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Connection.StartAsync(Deadline.Token);
+        try
+        {
+            while (Connection.Status != "Connected") await Task.Delay(10, Deadline.Token);
+            Cache.Load(JsonSerializer.Deserialize<JsonElement>("""
+                [
+                  {"entity_id":"light.desk","state":"off","attributes":{"supported_color_modes":["xy"]}},
+                  {"entity_id":"light.warm","state":"on","attributes":{"supported_color_modes":["color_temp"]}},
+                  {"entity_id":"light.group","state":"on","attributes":{"supported_color_modes":["rgb"],"entity_id":["light.desk","light.warm"]}}
+                ]
+                """), JsonSerializer.Deserialize<JsonElement>("""{"light":{"turn_on":{}}}"""), default, default, default);
+            var Transport = new RecordingHandler { Rgb = [248, 3, 0] };
+            using var Http = new HttpClient(Transport);
+            var Client = new HomeAssistantActionClient(Http, Configuration, Connection, Cache);
+            var Red = new HomeAssistantControl(HomeAssistantAction.SetColor, ["light.desk"], Color: "red");
+            foreach (var Invalid in new[] { Red with { Color = "unknown" }, Red with { Action = HomeAssistantAction.TurnOn },
+                Red with { BrightnessPercent = 50 }, Red with { EntityIds = ["light.group"] }, Red with { EntityIds = ["light.desk", "light.warm"] } })
+                await Assert.ThrowsAsync<InvalidOperationException>(() => Client.ControlAsync(Invalid, Deadline.Token));
+            Assert.Empty(Transport.Paths);
+
+            await Client.ControlAsync(Red, Deadline.Token);
+            Assert.Equal(["/api/services/light/turn_on", "/api/states/light.desk"], Transport.Paths);
+            Assert.Equal([255, 0, 0], Transport.Body.GetProperty("rgb_color").Deserialize<int[]>()!);
+            Assert.False(Transport.Body.TryGetProperty("brightness_pct", out _));
+            Transport.Rgb = [0, 0, 255];
+            await Assert.ThrowsAsync<HomeAssistantConfirmationException>(() => Client.ControlAsync(Red, Deadline.Token));
+            Transport.Rgb = null;
+            await Assert.ThrowsAsync<HomeAssistantConfirmationException>(() => Client.ControlAsync(Red, Deadline.Token));
+            Assert.Equal(3, Transport.Calls);
+        }
+        finally { await Connection.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
     public async Task PhoneLocatorValidatesTheAppAndPostsOneFixedAlertWithoutPowerReadback()
     {
         var Configuration = new ConfigurationBuilder().AddJsonFile("appsettings.json")
@@ -257,6 +302,7 @@ public sealed class HomeAssistantActionTests
         public HttpStatusCode ResponseStatus { get; set; } = HttpStatusCode.OK;
         public bool ConfirmState { get; set; } = true;
         public int? PercentageOverride { get; set; }
+        public int[]? Rgb { get; set; }
         public int Reads { get; private set; }
         public List<string> Paths { get; } = [];
 
@@ -272,7 +318,7 @@ public sealed class HomeAssistantActionTests
                 var State = ConfirmState ? Off ? "off" : "on" : "unknown";
                 return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
                 {
-                    entity_id = Body.GetProperty("entity_id")[0].GetString(), state = State, attributes = new { brightness = (int)Math.Round(Percent * 255.0 / 100), percentage = PercentageOverride ?? (Fan ? (int)(Math.Ceiling(SpeedValue.GetInt32() / 25.0) * 25) : 0), supported_features = 1, percentage_step = 25 }
+                    entity_id = Body.GetProperty("entity_id")[0].GetString(), state = State, attributes = new { rgb_color = Rgb, brightness = (int)Math.Round(Percent * 255.0 / 100), percentage = PercentageOverride ?? (Fan ? (int)(Math.Ceiling(SpeedValue.GetInt32() / 25.0) * 25) : 0), supported_features = 1, percentage_step = 25 }
                 })) };
             }
             Calls++;

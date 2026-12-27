@@ -28,11 +28,11 @@ public sealed record PhonePrompt(string[] EntityIds, bool RingRequested)
     }
 }
 public sealed record ControlledDevice(string EntityId, string Name, bool SupportsBrightness, bool SupportsFanSpeed);
-public sealed record ControlReceipt(string Action, string[] EntityIds, DateTimeOffset CompletedAt, int? BrightnessPercent = null, int? SpeedPercent = null)
+public sealed record ControlReceipt(string Action, string[] EntityIds, DateTimeOffset CompletedAt, int? BrightnessPercent = null, int? SpeedPercent = null, string? Color = null)
 {
     public ControlledDevice[] Devices { get; init; } = [];
 }
-public sealed record ControlAttempt(string Action, string[] EntityIds, string Outcome, DateTimeOffset AttemptedAt, int? BrightnessPercent = null, int? SpeedPercent = null);
+public sealed record ControlAttempt(string Action, string[] EntityIds, string Outcome, DateTimeOffset AttemptedAt, int? BrightnessPercent = null, int? SpeedPercent = null, string? Color = null);
 public sealed class DeviceConversationContext
 {
     public Assister.Satellites.PendingAnnouncement? Announcement { get; set; }
@@ -55,11 +55,11 @@ public sealed class DeviceConversationContext
     public string? LastControlRejection { get; set; }
     public ControlAttempt? LastAttempted { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
-    public void Confirm(string Action, IEnumerable<HomeAssistantEntity> Entities, int? Brightness, int? Speed)
+    public void Confirm(string Action, IEnumerable<HomeAssistantEntity> Entities, int? Brightness, int? Speed, string? Color = null)
     {
         var Devices = Entities.Select(Entity => new ControlledDevice(Entity.EntityId, Entity.Name,
             Entity.SupportsBrightness, Entity.SupportsFanSpeed)).ToArray();
-        LastCompleted = new(Action, Devices.Select(Device => Device.EntityId).ToArray(), DateTimeOffset.UtcNow, Brightness, Speed)
+        LastCompleted = new(Action, Devices.Select(Device => Device.EntityId).ToArray(), DateTimeOffset.UtcNow, Brightness, Speed, Color)
             { Devices = Devices };
         // A model search may have returned unrelated candidates. Follow-ups refer
         // only to the devices that actually have a receipt, never a truncated group.
@@ -79,7 +79,7 @@ public sealed class DeviceConversationContext
     {
         if (RecentControl() is not { } Receipt || LastAttempted is not { } Attempt
             || Receipt.Action != Attempt.Action || Receipt.BrightnessPercent != Attempt.BrightnessPercent
-            || Receipt.SpeedPercent != Attempt.SpeedPercent || !Receipt.EntityIds.ToHashSet().SetEquals(Attempt.EntityIds)
+            || Receipt.Color != Attempt.Color || Receipt.SpeedPercent != Attempt.SpeedPercent || !Receipt.EntityIds.ToHashSet().SetEquals(Attempt.EntityIds)
             || !Receipt.Devices.Select(Device => Device.EntityId).SequenceEqual(Receipt.EntityIds))
             return null;
         var Devices = string.Join(" and ", Receipt.Devices.Select(Device => Device.Name));
@@ -87,6 +87,7 @@ public sealed class DeviceConversationContext
         {
             "turn_on" => $"turn on {Devices}",
             "turn_off" => $"turn off {Devices}",
+            "set_color" when LightColors.Supports(Receipt.Color) => $"set {Devices} to {Receipt.Color}",
             "set_brightness" when Receipt.BrightnessPercent is >= 0 and <= 100 => $"set the brightness of {Devices} to {Receipt.BrightnessPercent} percent",
             "set_fan_speed" when Receipt.SpeedPercent is >= 0 and <= 100 => $"set the speed of {Devices} to {Receipt.SpeedPercent} percent",
             _ => null
@@ -145,7 +146,7 @@ public sealed class DeviceConversationContext
 // Authorization is independent of the model. History/prose can describe a previous
 // action but cannot authorize it. Only a current command or an answer to a bounded,
 // structured pending command supplies an action.
-public sealed record ControlRequest(string Action, string Target, int? Brightness = null, string? Area = null, int? SpeedPercent = null)
+public sealed record ControlRequest(string Action, string Target, int? Brightness = null, string? Area = null, int? SpeedPercent = null, string? Color = null)
 {
     private static Match Match(string Text, string Pattern) => Regex.Match(Text, Pattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
@@ -162,6 +163,21 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
         var Target = Regex.Replace(Text, @"\s+(?:as well|too)$", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         return Regex.Replace(Target, @"\s*,\s*(?:and\s+)?(?:the\s+)?|\s+(?:as well as|and also)\s+(?:the\s+)?", " and ",
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    }
+
+    internal static ControlRequest? FromIntent(IntentMatch? Intent)
+    {
+        var Action = Intent?.Kind switch
+        {
+            DirectIntentKind.TurnOn => "turn_on",
+            DirectIntentKind.TurnOff => "turn_off",
+            DirectIntentKind.SetBrightness => "set_brightness",
+            DirectIntentKind.SetFanSpeed => "set_fan_speed",
+            DirectIntentKind.SetColor => "set_color",
+            _ => null
+        };
+        return Action == null || Intent == null ? null
+            : new(Action, Intent.Target, Intent.BrightnessPercent, Intent.ExplicitArea, Intent.SpeedPercent, Intent.Color);
     }
 
     public static ControlRequest? Parse(string Text, DeviceConversationContext? Conversation = null)
@@ -194,9 +210,8 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
             if (Match(Command, @"\b(?:don't|do not|never|not|if|when|unless)\b").Success) { continue; }
             Command = Regex.Replace(Command, @"\bback (on|off)\b", "$1", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
             var Parsed = new IntentClassifier().Classify(Command);
-            if (Parsed is { Kind: DirectIntentKind.TurnOn or DirectIntentKind.TurnOff or DirectIntentKind.SetBrightness or DirectIntentKind.SetFanSpeed })
-                return new(Parsed.Kind == DirectIntentKind.TurnOn ? "turn_on" : Parsed.Kind == DirectIntentKind.TurnOff ? "turn_off" : Parsed.Kind == DirectIntentKind.SetFanSpeed ? "set_fan_speed" : "set_brightness",
-                    Parsed.Target, Parsed.BrightnessPercent, Parsed.ExplicitArea, Parsed.SpeedPercent);
+            if (Parsed?.Kind == DirectIntentKind.SetColor && Command != CommandText) return null;
+            if (FromIntent(Parsed) is { } Control) return Control;
             var Power = Match(Command, @"^(?:switch|put) (?<target>.+?) (?:back )?(?<power>on|off)$");
             if (!Power.Success) { Power = Match(Command, @"^turn (?<target>.+?) back (?<power>on|off)$"); }
             if (Power.Success) { return new("turn_" + Power.Groups["power"].Value, LanguageParser.Noun(Power.Groups["target"].Value)); }
@@ -228,7 +243,7 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
             var Resolved = References.Select(Reference => Snapshot.Entities.FirstOrDefault(Entity => Entity.EntityId == Reference.EntityId))
                 .OfType<HomeAssistantEntity>().Where(Entity => Entity.Domain is "light" or "switch" or "fan")
                 .Where(Entity => Action != "set_fan_speed" || Entity.Domain == "fan")
-                .Where(Entity => Action != "set_brightness" || Entity.Domain == "light").ToArray();
+                .Where(Entity => Action is not ("set_brightness" or "set_color") || Entity.Domain == "light").ToArray();
             var ReferenceWords = HomeAssistantEntitySearch.Words(Target);
             if (ReferenceWords.Contains("light")) { Resolved = Resolved.Where(Entity => Entity.Domain == "light").ToArray(); }
             if (ReferenceWords.Contains("fan")) { Resolved = Resolved.Where(Entity => Entity.Domain == "fan").ToArray(); }
@@ -237,7 +252,7 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
         }
         var NamedTarget = LanguageParser.WithoutGroupQuantifier(Target);
         NamedTarget = Regex.Replace(NamedTarget, @"^(?:both|all)\s+", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-        var Domain = Action == "set_fan_speed" ? "fan" : HomeAssistantEntitySearch.Words(NamedTarget).Contains("light") || Action == "set_brightness" ? "light"
+        var Domain = Action == "set_fan_speed" ? "fan" : HomeAssistantEntitySearch.Words(NamedTarget).Contains("light") || Action is "set_brightness" or "set_color" ? "light"
             : HomeAssistantEntitySearch.Words(Target).Contains("switch") ? "switch" : null;
         var Generic = Domain is not null && HomeAssistantEntitySearch.Words(NamedTarget).SequenceEqual([Domain]);
         var EffectiveArea = Area ?? (Generic ? SatelliteArea : null);
@@ -250,8 +265,8 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
             return new HomeAssistantEntityResolver().Resolve(new(Action switch
             {
                 "turn_on" => DirectIntentKind.TurnOn, "turn_off" => DirectIntentKind.TurnOff,
-                "set_fan_speed" => DirectIntentKind.SetFanSpeed, _ => DirectIntentKind.SetBrightness
-            }, NamedTarget, Brightness, Area, Domain, SpeedPercent), SatelliteArea, Snapshot).Entities.ToArray();
+                "set_fan_speed" => DirectIntentKind.SetFanSpeed, "set_color" => DirectIntentKind.SetColor, _ => DirectIntentKind.SetBrightness
+            }, NamedTarget, Brightness, Area, Domain, SpeedPercent, Color), SatelliteArea, Snapshot).Entities.ToArray();
         var Parts = NormalizeTargetList(NamedTarget).Split(" and ", StringSplitOptions.None);
         var Whole = HomeAssistantEntitySearch.Find(Snapshot.Entities.Where(Entity => Entity.Domain is "light" or "switch" or "fan"), NamedTarget,
             EffectiveArea, Domain is null ? null : [Domain]);
@@ -259,8 +274,8 @@ public sealed record ControlRequest(string Action, string Target, int? Brightnes
         var Compound = new HomeAssistantEntityResolver().Resolve(new(Action switch
         {
             "turn_on" => DirectIntentKind.TurnOn, "turn_off" => DirectIntentKind.TurnOff,
-            "set_fan_speed" => DirectIntentKind.SetFanSpeed, _ => DirectIntentKind.SetBrightness
-        }, string.Join(" and ", Parts), Brightness, Area, Domain, SpeedPercent), SatelliteArea, Snapshot);
+            "set_fan_speed" => DirectIntentKind.SetFanSpeed, "set_color" => DirectIntentKind.SetColor, _ => DirectIntentKind.SetBrightness
+        }, string.Join(" and ", Parts), Brightness, Area, Domain, SpeedPercent, Color), SatelliteArea, Snapshot);
         return Compound.Entities.ToArray();
     }
 }

@@ -16,7 +16,7 @@ public sealed class DeviceNameRecovery(ILanguageModel Model, IEntityResolver Res
         using var Step = RunTracing.Start("Device name recovery", "Suggest a likely speech transcription correction without executing an action.");
         var Eligible = Snapshot.Entities.Where(Entity => Intent.Kind switch
         {
-            DirectIntentKind.SetBrightness => Entity.Domain == "light",
+            DirectIntentKind.SetBrightness or DirectIntentKind.SetColor => Entity.Domain == "light",
             DirectIntentKind.SetFanSpeed => Entity.Domain == "fan",
             DirectIntentKind.QueryTemperature => Entity.IsTemperature,
             DirectIntentKind.QueryTracker => BermudaTracker.IsArea(Entity),
@@ -27,7 +27,7 @@ public sealed class DeviceNameRecovery(ILanguageModel Model, IEntityResolver Res
         Step.Metadata(new { eligibleCount = Eligible.Length, candidateCount = Candidates.Length });
         if (Snapshot.IsStale || Candidates.Length == 0) { Step.Complete("not-found"); return null; }
         var Input = new { transcript = Request.Message, attemptedIntent = Intent.Kind.ToString(), failedTarget = Intent.Target,
-            Intent.BrightnessPercent, Intent.SpeedPercent, Intent.ExplicitArea, satelliteArea = Request.Area,
+            Intent.BrightnessPercent, Intent.SpeedPercent, Intent.Color, Intent.ExplicitArea, satelliteArea = Request.Area,
             devices = Candidates.Select(Entity => new { Entity.EntityId, Entity.Name, Entity.AreaName, Entity.Aliases }) };
         Step.Input(Input);
         using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);

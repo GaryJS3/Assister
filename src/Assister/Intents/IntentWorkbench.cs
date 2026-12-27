@@ -59,18 +59,20 @@ public sealed class IntentWorkbench(IIntentEngine Engine, IntentStore Store, Int
                     : Match.Intent.Kind == DirectIntentKind.RingPhone
                         ? LocatorPhone.AvailableService(Snapshot, Resolution.Entities.Single()) is null ? "unavailable" : "ready"
                     : Match.Intent.Kind != DirectIntentKind.QueryTracker && Resolution.Entities.Any(Entity => Entity.IsUnavailable) ? "unavailable"
+                    : Match.Intent.Kind == DirectIntentKind.SetColor && Resolution.Entities.Any(Entity => !Entity.SupportsColor) ? "unsupported"
                     : Match.Intent.Kind == DirectIntentKind.SetBrightness && Resolution.Entities.Any(Entity => !Entity.SupportsBrightness) ? "unsupported" : Match.Intent.Kind == DirectIntentKind.SetFanSpeed && Resolution.Entities.Any(Entity => !Entity.SupportsFanSpeed) ? "unsupported" : "ready";
                 Reason = Outcome switch
                 {
                     "blocked" => BlockReason!,
                     "unavailable" => "Home Assistant or the resolved device is unavailable.", "ambiguous" => "The device target needs clarification.",
-                    "not-found" => "No matching device was found in the requested area.", "unsupported" => "The device does not support the requested percentage control.",
+                    "not-found" => "No matching device was found in the requested area.", "unsupported" => "The device does not support the requested control.",
                     _ => "The resolved action is ready. No command has been sent."
                 };
                 if (Outcome == "ready")
                 {
                     // Query handlers are read-only. Mutating handlers are never called during inspection.
                     var Expected = Match.Intent.Kind == DirectIntentKind.RingPhone ? $"I sent a locator alert to {Resolution.Entities.Single().Name}."
+                        : Match.Intent.Kind == DirectIntentKind.SetColor ? $"Set to {Match.Intent.Color}."
                         : Changing ? Match.Intent.Kind == DirectIntentKind.SetBrightness
                         ? $"Set to {Match.Intent.BrightnessPercent} percent." : "Done."
                         : (await Handler.ExecuteAsync(Match.Intent, Resolution, Token)).Response;

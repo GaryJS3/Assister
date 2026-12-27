@@ -33,6 +33,7 @@ public static class IntentCatalog
     {
         ["builtin-turn-on"] = ["turn on {target}", "turn {target} on"],
         ["builtin-turn-off"] = ["turn off {target}", "turn {target} off"],
+        ["builtin-color"] = ["set {target} to {color}", "make {target} {color}"],
         ["builtin-brightness"] = ["set {target} to {brightness} percent", "set living room light to 100"],
         ["builtin-state"] = ["what is the state of {target}", "what's the status of {target}", "is {target} on"],
         ["builtin-fan-speed"] = ["set office fan speed to 50 percent"],
@@ -44,6 +45,7 @@ public static class IntentCatalog
     [
         new("builtin-turn-on", "Turn power on", "home-assistant.turn-on", true, [], BuiltIn: true),
         new("builtin-turn-off", "Turn power off", "home-assistant.turn-off", true, [], BuiltIn: true),
+        new("builtin-color", "Set light color", "home-assistant.set-color", true, [], BuiltIn: true),
         new("builtin-brightness", "Set light brightness", "home-assistant.set-brightness", true, [], BuiltIn: true),
         new("builtin-state", "Read device state", "home-assistant.query-state", true, [], BuiltIn: true),
         new("builtin-fan-speed", "Set fan speed", "home-assistant.set-fan-speed", true, [], BuiltIn: true),
@@ -67,6 +69,7 @@ public static class IntentCatalog
     public static string NativeId(DirectIntentKind Kind) => Kind switch
     {
         DirectIntentKind.TurnOn => "builtin-turn-on", DirectIntentKind.TurnOff => "builtin-turn-off",
+        DirectIntentKind.SetColor => "builtin-color",
         DirectIntentKind.SetBrightness => "builtin-brightness", DirectIntentKind.SetFanSpeed => "builtin-fan-speed", DirectIntentKind.QueryState => "builtin-state",
         DirectIntentKind.QueryTracker => "builtin-tracker", DirectIntentKind.RingPhone => "builtin-ring-phone", _ => "builtin-temperature"
     };
@@ -194,7 +197,7 @@ public sealed class IntentStore(AssisterDbContext Database, IntentActionRegistry
         {
             throw new ArgumentException("A fixed reply needs its own response text instead of {response}.");
         }
-        var Remainder = Regex.Replace(Definition.Response, @"\{(?:response|target|brightness|speed|area|time|date)\}", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+        var Remainder = Regex.Replace(Definition.Response, @"\{(?:response|target|brightness|speed|color|area|time|date)\}", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
         if (Remainder.Contains('{') || Remainder.Contains('}')) { throw new ArgumentException("Unknown response placeholder."); }
     }
 }

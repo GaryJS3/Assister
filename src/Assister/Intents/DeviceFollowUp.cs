@@ -47,9 +47,9 @@ internal sealed record DeviceFollowUp(HomeAssistantEntity[] Targets, ControlRequ
 
     internal static bool MatchesCommand(IntentMatch Intent, ControlRequest Command, string[] Ids) =>
         Intent.Target == string.Join(" and ", Ids) && Intent.ExplicitArea == null &&
-        Intent.BrightnessPercent == Command.Brightness && Intent.SpeedPercent == Command.SpeedPercent &&
+        Intent.BrightnessPercent == Command.Brightness && Intent.SpeedPercent == Command.SpeedPercent && Intent.Color == Command.Color &&
         (Intent.Kind, Command.Action) is (DirectIntentKind.TurnOn, "turn_on") or (DirectIntentKind.TurnOff, "turn_off")
-            or (DirectIntentKind.SetBrightness, "set_brightness") or (DirectIntentKind.SetFanSpeed, "set_fan_speed");
+            or (DirectIntentKind.SetColor, "set_color") or (DirectIntentKind.SetBrightness, "set_brightness") or (DirectIntentKind.SetFanSpeed, "set_fan_speed");
 
     internal static HomeAssistantEntity[] RoomLights(HomeAssistantSnapshot Snapshot, string Room)
     {

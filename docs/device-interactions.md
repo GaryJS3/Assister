@@ -75,6 +75,19 @@ Separate calls can control distinct devices, but attempted devices cannot be ret
 Partial completion reports confirmed targets and preserves uncertainty about remaining
 operations rather than claiming complete success or complete failure.
 
+## Named light colors
+
+Say “Set the game room light to red” or, after turning it on, “Make it blue.”
+A wake-free color command uses the same device references as a brightness
+command. Use “them” for a group. The direct intent accepts red, orange, amber,
+yellow, lime, green, turquoise, cyan, aqua, light blue, blue, purple, violet,
+magenta, pink, hot pink and white.
+
+The controller checks every light, including group members, for color support.
+It sends one `light.turn_on` request with `rgb_color` and no brightness override.
+This can turn an off light on. Power alone cannot confirm the color. Each target
+must report a matching RGB value before Assister announces success.
+
 ## Structured follow-ups
 
 `Conversations.DeviceContextJson` stores bounded references, a pending explicit command,

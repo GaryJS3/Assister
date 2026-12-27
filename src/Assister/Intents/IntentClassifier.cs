@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using Assister.Modules.HomeAssistant;
+using Assister.Tools;
 
 namespace Assister.Intents;
 
@@ -11,14 +13,16 @@ public enum DirectIntentKind
     QueryTemperature,
     SetFanSpeed,
     QueryTracker,
-    RingPhone
+    RingPhone,
+    SetColor
 }
 
-public sealed record IntentMatch(DirectIntentKind Kind, string Target, int? BrightnessPercent = null, string? ExplicitArea = null, string? TargetDomain = null, int? SpeedPercent = null)
+public sealed record IntentMatch(DirectIntentKind Kind, string Target, int? BrightnessPercent = null, string? ExplicitArea = null, string? TargetDomain = null, int? SpeedPercent = null, string? Color = null)
 {
     public string MatchedRule => Kind switch
     {
         DirectIntentKind.TurnOn or DirectIntentKind.TurnOff => "TurnPower",
+        DirectIntentKind.SetColor => "SetLightColor",
         DirectIntentKind.SetBrightness => "SetBrightnessPercent",
         DirectIntentKind.SetFanSpeed => "SetFanSpeedPercent",
         DirectIntentKind.QueryTemperature => "QueryTemperature",
@@ -56,6 +60,17 @@ public sealed class IntentClassifier : IIntentEngine
     {
         var Text = Normalize(Message);
         if (TryDirectionalLightLevel(Text, out var Level)) return Level;
+
+        var Color = Pattern(Text, @"^(?:set|change|make|turn) (?:the colou?r of )?(?<target>.+?) to (?<color>[a-z]+(?: [a-z]+)?)$");
+        if (!Color.Success)
+            Color = Pattern(Text, @"^(?:make|turn|set) (?<target>it|them|those|both|(?:.+ )?(?:lights?|lamps?)|light\.[a-z0-9_]+) (?<color>[a-z]+(?: [a-z]+)?)$");
+        if (Color.Success && LightColors.Supports(Color.Groups["color"].Value))
+        {
+            var Target = LanguageParser.Noun(Color.Groups["target"].Value);
+            if (Target != "yes" && (ControlRequest.IsReference(Target) || Pattern(Target, @"\b(?:lights?|lamps?)\b|^light\.").Success)
+                && !Pattern(Target, @"\b(?:or|then|not|never|if|unless|when|except|without|instead|don['\u2019]?t|set|change|turn|make|to|on|off)\b|[,;?!%]").Success)
+                return Slots(DirectIntentKind.SetColor, Target) with { Color = Color.Groups["color"].Value };
+        }
 
         // Keep the target fixed and use only the last explicit percentage correction.
         if (Text.Contains(" i mean", StringComparison.Ordinal) && RevisedLevel.Match(Text) is { Success: true } Revision)

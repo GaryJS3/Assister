@@ -11,10 +11,11 @@ public enum HomeAssistantAction
     TurnOff,
     SetBrightness,
     SetFanSpeed,
-    RingPhone
+    RingPhone,
+    SetColor
 }
 
-public sealed record HomeAssistantControl(HomeAssistantAction Action, IReadOnlyList<string> EntityIds, int? BrightnessPercent = null, int? SpeedPercent = null);
+public sealed record HomeAssistantControl(HomeAssistantAction Action, IReadOnlyList<string> EntityIds, int? BrightnessPercent = null, int? SpeedPercent = null, string? Color = null);
 public sealed class HomeAssistantConfirmationException(Exception Inner) : InvalidOperationException("Home Assistant accepted the command, but its final state could not be confirmed. Do not resend automatically.", Inner);
 
 public interface IHomeAssistantClient
@@ -46,6 +47,8 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
         // Recheck the current registry at the last write boundary, even for previously approved plans.
         var (ConfirmationIds, BlockReason) = Cache.Controls.Inspect(Snapshot, Targets);
         if (BlockReason is not null) throw new HomeAssistantControlBlockedException(BlockReason);
+        if (Control.Color != null && Control.Action != HomeAssistantAction.SetColor)
+            throw new InvalidOperationException("Only a light color command accepts a color.");
         if (Control.Action == HomeAssistantAction.RingPhone)
         {
             if (Targets.Length != 1 || Control.BrightnessPercent is not null || Control.SpeedPercent is not null
@@ -76,6 +79,9 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
             HomeAssistantAction.TurnOff when Control.BrightnessPercent is null && Control.SpeedPercent is null => "turn_off",
             HomeAssistantAction.SetFanSpeed when Domain == "fan" && Control.BrightnessPercent is null && Control.SpeedPercent is >= 0 and <= 100
                 && Targets.All(Entity => Entity.SupportsFanSpeed) => "set_percentage",
+            HomeAssistantAction.SetColor when Domain == "light" && Control.BrightnessPercent is null && Control.SpeedPercent is null
+                && LightColors.Supports(Control.Color) && Snapshot.Entities.Where(Entity => ConfirmationIds.Contains(Entity.EntityId))
+                    .All(Entity => Entity.SupportsColor && !Entity.IsUnavailable) => "turn_on",
             HomeAssistantAction.SetBrightness when Domain == "light" && Control.BrightnessPercent is >= 0 and <= 100
                 && Control.SpeedPercent is null && Targets.All(Entity => Entity.SupportsBrightness) => Control.BrightnessPercent == 0 ? "turn_off" : "turn_on",
             _ => throw new InvalidOperationException("The requested control is unsupported.")
@@ -87,6 +93,7 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
         }
 
         var Data = new Dictionary<string, object> { ["entity_id"] = Control.EntityIds };
+        if (Control.Action == HomeAssistantAction.SetColor) Data["rgb_color"] = LightColors.Rgb(Control.Color!);
         if (Control.Action == HomeAssistantAction.SetFanSpeed) { Data["percentage"] = Control.SpeedPercent!.Value; }
         if (Control.Action == HomeAssistantAction.SetBrightness && Control.BrightnessPercent > 0)
         {
@@ -121,6 +128,7 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
         // before either direct intents or LLM tools are allowed to claim completion.
         var Pending = ConfirmationIds;
         var Observations = new Dictionary<string, object>();
+        Trace.Detail("requestedColor", Control.Color);
         Trace.Detail("requestedSpeedPercent", Control.SpeedPercent);
         Trace.Detail("requestedBrightnessPercent", Control.BrightnessPercent);
         try
@@ -139,6 +147,7 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
                 var Root = State.RootElement;
                 Observations[Id] = new {
                     power = Root.TryGetProperty("state", out var Power) ? Power.Clone() : (JsonElement?)null,
+                    color = Root.TryGetProperty("attributes", out var Light) && Light.TryGetProperty("rgb_color", out var Rgb) ? Rgb.Clone() : (JsonElement?)null,
                     speed = Root.TryGetProperty("attributes", out var Attributes) && Attributes.TryGetProperty("percentage", out var Speed) ? Speed.Clone() : (JsonElement?)null,
                     percentageStep = Root.TryGetProperty("attributes", out var Attr) && Attr.TryGetProperty("percentage_step", out var Step) ? Step.Clone() : (JsonElement?)null
                 };
@@ -184,6 +193,7 @@ public sealed class HomeAssistantActionClient(HttpClient Http, IConfiguration Co
             || Control.Action == HomeAssistantAction.SetFanSpeed && Control.SpeedPercent == 0
             || Control.Action == HomeAssistantAction.SetBrightness && Control.BrightnessPercent == 0 ? "off" : "on";
         if (!State.TryGetProperty("state", out var Power) || Power.GetString() != Expected) { return false; }
+        if (Control.Action == HomeAssistantAction.SetColor) return LightColors.Matches(Control.Color!, State);
         if (Control.Action == HomeAssistantAction.SetFanSpeed && Control.SpeedPercent > 0)
         {
             if (!State.TryGetProperty("attributes", out var FanAttributes)) { return false; }

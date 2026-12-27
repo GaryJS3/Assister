@@ -21,6 +21,8 @@ public sealed class HomeAssistantIntentActions : IIntentActionProvider
     [
         new("home-assistant.turn-on", "home-assistant", "Home Assistant", "Turn on", true, [Target, Area], DirectIntentKind.TurnOn),
         new("home-assistant.turn-off", "home-assistant", "Home Assistant", "Turn off", true, [Target, Area], DirectIntentKind.TurnOff),
+        new("home-assistant.set-color", "home-assistant", "Home Assistant", "Set light color", true,
+            [Target, new("color", "Color", "color", true), Area], DirectIntentKind.SetColor),
         new("home-assistant.set-brightness", "home-assistant", "Home Assistant", "Set light brightness", true,
             [Target, new("brightness", "Brightness", "percent", true), Area], DirectIntentKind.SetBrightness),
         new("home-assistant.query-state", "home-assistant", "Home Assistant", "Read device state", false, [Target, Area], DirectIntentKind.QueryState),

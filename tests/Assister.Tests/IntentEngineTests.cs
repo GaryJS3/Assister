@@ -5,6 +5,18 @@ namespace Assister.Tests;
 
 public sealed class IntentEngineTests
 {
+    [Fact]
+    public void ColorAliasesUseOnlySupportedNames()
+    {
+        var Definition = new IntentDefinition("tint", "Tint", "home-assistant.set-color", true,
+            ["tint {target:light} with {color}"], Response: "Changed {target} to {color}.");
+        IntentStore.Validate(Definition);
+        var Match = IntentMatching.Match("Tint the desk with hot pink.", [Definition], new IntentClassifier()).Match!;
+        Assert.Equal("hot pink", Match.Intent!.Color);
+        Assert.Equal("Changed desk to hot pink.", IntentResponses.Render(Match, "", new ConfigurationBuilder().Build()));
+        Assert.Equal("invalid-request", IntentMatching.Match("Tint desk with red or blue", [Definition], new IntentClassifier()).Status);
+    }
+
     [Theory]
     [InlineData(50, "matched")]
     [InlineData(101, "invalid-request")]
@@ -26,7 +38,8 @@ public sealed class IntentEngineTests
     {
         var Registry = IntentActionRegistry.Default;
         Assert.Equal(2, Registry.Integrations.Length);
-        Assert.Equal(11, Registry.Actions.Length);
+        Assert.Equal(12, Registry.Actions.Length);
+        Assert.True(Registry.Get("home-assistant.set-color").StateChanging);
         Assert.True(Registry.Get("home-assistant.ring-phone").StateChanging);
         Assert.False(Registry.Get("home-assistant.query-tracker").StateChanging);
         Assert.Throws<ArgumentException>(() => new IntentActionRegistry([new HomeAssistantIntentActions(), new HomeAssistantIntentActions()]));

@@ -15,6 +15,43 @@ namespace Assister.IntegrationTests;
 public sealed class IntentWorkbenchTests
 {
     [Fact]
+    public async Task ColorPreviewAndKitchenFollowUpUseTheSameGameRoomLight()
+    {
+        await using var Factory = new TestApplication();
+        using var Http = Factory.CreateClient();
+        var Cache = Factory.Services.GetRequiredService<HomeAssistantStateCache>();
+        Cache.Load(JsonSerializer.Deserialize<JsonElement>("""
+            [{"entity_id":"light.game_room_smart_light","state":"off","attributes":{"friendly_name":"Game Room Smart Light","supported_color_modes":["rgb"]}},
+             {"entity_id":"light.kitchen","state":"on","attributes":{"friendly_name":"Kitchen Light","supported_color_modes":["brightness"]}}]
+            """), JsonSerializer.Deserialize<JsonElement>("""{"light":{"turn_on":{}}}"""), JsonSerializer.Deserialize<JsonElement>("""
+            [{"entity_id":"light.game_room_smart_light","area_id":"game_room"},{"entity_id":"light.kitchen","area_id":"kitchen"}]
+            """), default, JsonSerializer.Deserialize<JsonElement>("""
+            [{"area_id":"game_room","name":"Game Room"},{"area_id":"kitchen","name":"Kitchen"}]
+            """));
+        var Plan = await InspectAsync(Http, "Set the game room light to red.");
+        Assert.True(Plan.StateChanging);
+        Assert.True(Plan.CanExecute);
+        Assert.Equal("Set to red.", Plan.Response);
+        Assert.Equal(["light.game_room_smart_light"], Plan.EntityIds);
+        Assert.Equal("unsupported", (await InspectAsync(Http, "Set the kitchen light to red.")).Outcome);
+        Assert.Empty(Factory.Actions.Calls);
+
+        async Task<RequestResult> Send(string Message, Guid? Conversation = null)
+        {
+            using var Response = await Http.PostAsJsonAsync("/api/test/message", new UserRequest(Message, "test-kitchen", "kitchen", Conversation));
+            return (await Response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<RequestResult>())!;
+        }
+        var First = await Send("Turn on the game room lights.");
+        Assert.Equal("succeeded", First.Outcome);
+        var Second = await Send("Set it to red.", First.ConversationId);
+        Assert.Equal(First.ConversationId, Second.ConversationId);
+        Assert.Equal(Plan.Response, Second.Response);
+        Assert.Equal(Plan.EntityIds, Second.EntityIds);
+        Assert.Equal(2, Factory.Actions.Calls.Count);
+        Assert.Equal("red", Factory.Actions.Calls.Last().Color);
+    }
+
+    [Fact]
     public async Task PhoneAlertRequiresExplicitExecutionAndTheCurrentMobileAppService()
     {
         await using var Factory = new TestApplication();

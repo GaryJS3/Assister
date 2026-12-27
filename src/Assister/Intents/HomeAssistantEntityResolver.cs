@@ -22,7 +22,7 @@ public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = 
             var Matches = BermudaTracker.Find(Snapshot, Intent.Target);
             return Matches.Length == 1 ? new(Matches, 1, []) : new([], 0, Matches.Take(5).ToArray());
         }
-        if (Intent.Kind is DirectIntentKind.SetBrightness or DirectIntentKind.SetFanSpeed or DirectIntentKind.TurnOn or DirectIntentKind.TurnOff
+        if (Intent.Kind is DirectIntentKind.SetBrightness or DirectIntentKind.SetColor or DirectIntentKind.SetFanSpeed or DirectIntentKind.TurnOn or DirectIntentKind.TurnOff
             && Assister.Tools.ControlRequest.NormalizeTargetList(Target).Contains(" and ", StringComparison.Ordinal))
         {
             // Preserve real names containing "and" before interpreting a target list.
@@ -37,7 +37,7 @@ public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = 
                     .DistinctBy(Entity => Entity.EntityId).Take(5).ToArray(), Intent.ExplicitArea, Intent.TargetDomain);
             var Entities = Resolved.SelectMany(Result => Result.Entities).DistinctBy(Entity => Entity.EntityId).ToArray();
             return Entities.Length <= 64 ? new(Entities, Resolved.Min(Result => Result.Confidence), [], Intent.ExplicitArea,
-                Intent.TargetDomain ?? (Intent.Kind == DirectIntentKind.SetBrightness ? "light" : null)) : new([], 0, []);
+                Intent.TargetDomain ?? (Intent.Kind is DirectIntentKind.SetBrightness or DirectIntentKind.SetColor ? "light" : null)) : new([], 0, []);
         }
         return ResolveSingle(Intent, SatelliteArea, Snapshot);
     }
@@ -48,7 +48,7 @@ public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = 
         Target = LanguageParser.WithoutGroupQuantifier(Target);
         var Candidates = Snapshot.Entities.Where(Entity => Eligible(Entity, Intent.Kind)).ToArray();
         var Area = Intent.ExplicitArea;
-        var Domain = Intent.TargetDomain ?? (Intent.Kind == DirectIntentKind.SetBrightness ? "light" : Intent.Kind == DirectIntentKind.SetFanSpeed ? "fan" : null);
+        var Domain = Intent.TargetDomain ?? (Intent.Kind is DirectIntentKind.SetBrightness or DirectIntentKind.SetColor ? "light" : Intent.Kind == DirectIntentKind.SetFanSpeed ? "fan" : null);
         EntityResolutionResult Result(IReadOnlyList<HomeAssistantEntity> Entities, double Confidence, IReadOnlyList<HomeAssistantEntity> Alternatives)
             => new(Entities, Confidence, Alternatives, Area ?? Entities.FirstOrDefault()?.AreaName,
                 Domain ?? (Intent.Kind == DirectIntentKind.QueryTemperature ? "temperature sensor" : Intent.Kind is DirectIntentKind.TurnOn or DirectIntentKind.TurnOff ? "light or switch" : null));
@@ -59,7 +59,7 @@ public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = 
         // Resolve room + light(s) before a coincidentally identical device name.
         if (Area is null && Domain is null or "light"
             && (Target.EndsWith(" lights", StringComparison.Ordinal) || !NamedList && Target.EndsWith(" light", StringComparison.Ordinal))
-            && Intent.Kind is DirectIntentKind.TurnOn or DirectIntentKind.TurnOff or DirectIntentKind.SetBrightness)
+            && Intent.Kind is DirectIntentKind.TurnOn or DirectIntentKind.TurnOff or DirectIntentKind.SetBrightness or DirectIntentKind.SetColor)
         {
             var Room = Target[..Target.LastIndexOf(' ')];
             if (InArea(Candidates.Where(Entity => Entity.Domain == "light"), Room).Length > 0)
@@ -158,7 +158,7 @@ public sealed class HomeAssistantEntityResolver(IConfiguration? Configuration = 
     private static bool Eligible(HomeAssistantEntity Entity, DirectIntentKind Kind) => Kind switch
     {
         DirectIntentKind.QueryTemperature => Entity.IsTemperature,
-        DirectIntentKind.SetBrightness => Entity.Domain == "light",
+        DirectIntentKind.SetBrightness or DirectIntentKind.SetColor => Entity.Domain == "light",
         DirectIntentKind.SetFanSpeed => Entity.Domain == "fan",
         DirectIntentKind.TurnOn or DirectIntentKind.TurnOff => Entity.Domain is "light" or "switch" or "fan",
         _ => true
